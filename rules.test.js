@@ -106,3 +106,31 @@ test('researched answers join the bank as new answers or as spellings', () => {
   assert.equal(named('lion'), 'lion');
   assert.ok(Math.abs(p.answers.reduce((sum, a) => sum + a.share, 0) - 1) < 1e-9);
 });
+
+test('the prompt noun may be typed or left out', () => {
+  assert.equal(find('Nile River', 'rivers'), 'nile');
+  assert.equal(find('the River Thames', 'rivers'), 'thames');
+  assert.equal(find('Red Sea', 'seas'), 'red');
+  assert.equal(find('oak tree', 'trees'), 'oak');
+  assert.equal(find('Mediteranean Sea', 'seas'), 'mediterranean');
+  assert.equal(find('Mt. Shasta', 'mountains'), 'shasta');
+  assert.equal(find('sea', 'seas'), undefined);
+  assert.equal(find('cowboy hat', 'hats'), 'cowboy hat');
+});
+
+test('zones, timer speed-up and streaks', () => {
+  assert.equal(R.ZONES[R.zoneIndex(0, false)].name, 'the roots');
+  assert.equal(R.ZONES[R.zoneIndex(2900, false)].name, 'the cloud line');
+  assert.equal(R.ZONES[R.zoneIndex(99999, true)].name, 'the starlit heights');
+  assert.deepEqual([0, 3, 90].map((t) => R.secondsFor('endless', t)), [20, 19, 10]);
+  assert.equal(R.secondsFor('daily', 6), 20);
+  assert.equal(R.nextStreak(null, '2026-12-14').count, 1);
+  assert.equal(R.nextStreak({ count: 4, date: '2026-12-31' }, '2027-01-01').count, 5);
+  assert.equal(R.nextStreak({ count: 4, date: '2026-12-12' }, '2026-12-14').count, 1);
+  assert.equal(R.nextStreak({ count: 4, date: '2026-12-14' }, '2026-12-14').count, 4);
+});
+
+test('shared results never contain the answers', () => {
+  const text = R.shareText('T', [{ answer: 'okapi', tier: 5, linked: true }, { answer: null }], 1250);
+  assert.equal(text, 'T\n1,250 m, 1 Vine Link\n🌟⬛');
+});

@@ -11,6 +11,8 @@
 * { box-sizing: border-box; margin: 0; }
 [hidden] { display: none !important; }
 
+html { font-size: clamp(16px, 1.05vw, 28px); } /* bigger text on bigger screens */
+
 body {
   height: 100dvh;
   overflow: hidden;
@@ -53,8 +55,24 @@ body {
   padding: 1rem 1.25rem;
   text-shadow: 0 2px 0 #000, 2px 0 0 #000, -2px 0 0 #000, 0 -2px 0 #000;
 }
-#height { font-size: 2.75rem; line-height: 1; }
-#quit { margin-left: auto; }
+#height { font-size: 2.75rem; line-height: 1; white-space: nowrap; }
+#quit { margin-left: auto; margin-right: 6.75rem; }
+#sound { position: fixed; top: 1.2rem; right: 1rem; z-index: 1; text-shadow: 0 2px 0 #000, 2px 0 0 #000, -2px 0 0 #000, 0 -2px 0 #000; }
+
+/* New zone banner */
+#zone {
+  position: fixed;
+  top: 16vh;
+  left: 0;
+  right: 0;
+  text-align: center;
+  font: 600 clamp(1.75rem, 6vmin, 3rem)/1 "Pixelify Sans", ui-monospace, monospace;
+  text-shadow: 0 var(--edge) 0 #17133a;
+  pointer-events: none;
+  opacity: 0;
+}
+#zone.show { animation: zone 2.6s steps(12); }
+@keyframes zone { 0%, 100% { opacity: 0; } 15%, 75% { opacity: 1; } }
 
 /* Dialogue box. The four shadows sit outside each side but leave the corner
    squares empty, which gives the stepped corners of old RPG text boxes. */
@@ -163,4 +181,9 @@ input:focus { outline: none; border-color: var(--sap); }
 @media (max-width: 600px) {
   #box { padding: 1rem; width: calc(100% - 1.5rem); bottom: calc(var(--edge) + 0.75rem); }
   #box h2 { font-size: 1.75rem; }
+  /* Progress moves under the height, so the buttons keep their room. */
+  #hud { display: grid; grid-template-columns: 1fr auto; gap: 0; padding: 1rem 0.75rem; }
+  #height { font-size: 2.25rem; }
+  #progress { grid-row: 2; }
+  #sound { right: 0.5rem; }
 }

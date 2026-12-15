@@ -4,6 +4,11 @@
 
 export const ROUNDS = 7;             // prompts in a daily climb or a duel
 export const SECONDS = 20;           // time to answer each prompt
+
+// Endless gets quicker: one second less every 3 prompts, but never under 10.
+export const secondsFor = (mode, turn) =>
+  (mode === 'endless' ? Math.max(10, SECONDS - Math.floor(turn / 3)) : SECONDS);
+
 export const VINE_BONUS = 250;       // extra metres for a Vine Link
 const VIRTUAL_PLAYERS = 300;         // how many pretend players the seed weights stand for
 
@@ -65,7 +70,7 @@ export function loadPrompts(raw) {
       }));
     const total = answers.reduce((sum, answer) => sum + answer.seed, 0);
     for (const answer of answers) answer.seed = (answer.seed / total) * VIRTUAL_PLAYERS;
-    const loaded = { id: prompt.id, category: prompt.category, text: prompt.text, answers };
+    const loaded = { id: prompt.id, category: prompt.category, text: prompt.text, nouns: prompt.nouns?.split(' ') ?? [], answers };
     applyCounts(loaded, {}); // no real players yet
     return loaded;
   });
@@ -105,9 +110,20 @@ export function learnAnswers({ prompts, known }, rows) {
 
 // Finds what the player meant. Returns { answer, typed } or null if it isn't in the bank.
 export function findAnswer(text, prompt, known) {
-  const guess = normalize(text);
-  if (!guess) return null;
+  const whole = normalize(text);
+  if (!whole) return null;
+  const hit = matchWord(whole, prompt, known);
+  if (hit) return hit;
+  // "Nile River", "River Nile" and "Nile" are the same answer, so try again without
+  // the prompt's own noun at either end.
+  const words = whole.split(' ');
+  if (words.length > 1 && prompt.nouns.includes(words.at(-1))) words.pop();
+  if (words.length > 1 && prompt.nouns.includes(words[0])) words.shift();
+  const short = words.join(' ');
+  return short === whole ? null : matchWord(short, prompt, known);
+}
 
+function matchWord(guess, prompt, known) {
   const exact = (word) => {
     const answer = prompt.answers.find((a) => a.spellings.includes(word));
     return answer && { answer, typed: word };
@@ -193,4 +209,35 @@ export const newDuelCode = () =>
 export function parseDuelCode(text) {
   const match = text.trim().toUpperCase().match(/^([A-HJ-NP-Z2-9]{4})(?:-(\d{1,4}))?$/);
   return match && { code: match[1], rival: match[2] === undefined ? null : Number(match[2]) };
+}
+
+// Named parts of the tree. `from` is the height in metres where each one begins.
+export const ZONES = [
+  { from: 0, name: 'the roots' },
+  { from: 500, name: 'the old trunk' },
+  { from: 1600, name: 'the great branches' },
+  { from: 2900, name: 'the cloud line' },
+  { from: 4700, name: 'the starlit heights' },
+  { from: 5900, name: 'the glowing crown' },
+  { from: 8000, name: 'the treetop' },
+];
+// The endless tree has no crown, so its last zone is the starlit heights.
+export const zoneIndex = (height, endless) =>
+  ZONES.slice(0, endless ? 5 : 7).findLastIndex((zone) => height >= zone.from);
+
+// Days in a row with a finished daily climb. `previous` is { count, date } or null.
+export function nextStreak(previous, today) {
+  if (previous?.date === today) return previous;
+  const [year, month, day] = today.split('-').map(Number);
+  const yesterday = localDate(new Date(year, month - 1, day - 1));
+  return { count: previous?.date === yesterday ? previous.count + 1 : 1, date: today };
+}
+
+// A result to post anywhere. It shows how you did without giving away any answers.
+const SQUARES = ['🟫', '🟩', '🟦', '🟪', '🌸', '🌟'];
+export function shareText(title, results, height) {
+  const squares = results.map((r) => (r.answer ? SQUARES[r.tier] : '⬛')).join('');
+  const links = results.filter((r) => r.linked).length;
+  const vines = links ? `, ${links} Vine Link${links > 1 ? 's' : ''}` : '';
+  return `${title}\n${height.toLocaleString('en-US')} m${vines}\n${squares}`;
 }

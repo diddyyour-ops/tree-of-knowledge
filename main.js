@@ -3,6 +3,7 @@
 
 import * as rules from './rules.js';
 import * as art from './art.js';
+import * as sound from './sound.js';
 import { fetchCounts, fetchLearned, recordAnswer, recordWrong } from './counts.js';
 
 const $ = (id) => document.getElementById(id);
@@ -21,8 +22,8 @@ function el(tag, props, ...children) {
   node.append(...children.filter((child) => child !== null));
   return node;
 }
-const button = (label, onclick, note) =>
-  el('button', { type: 'button', onclick }, label, note ? el('small', {}, note) : null);
+const button = (label, action, note) =>
+  el('button', { type: 'button', onclick: () => { sound.click(); action(); } }, label, note ? el('small', {}, note) : null);
 
 // Replaces what is in the dialogue box.
 function show(...children) {
@@ -42,6 +43,19 @@ function save(key, value) {
   try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* play on without saving */ }
 }
 
+// Copies text and says so on the button that was pressed.
+function copyButton(label, text) {
+  const copy = button(label, async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      copy.textContent = 'Copied';
+    } catch {
+      copy.textContent = 'Copying is blocked here';
+    }
+  });
+  return copy;
+}
+
 // ---------- menu ----------
 
 function showMenu() {
@@ -52,14 +66,17 @@ function showMenu() {
   $('hud').hidden = true;
 
   const daily = load('tok-daily', null);
-  const played = daily?.date === rules.localDate();
+  const today = daily?.date === rules.localDate();
+  const streak = load('tok-streak', null);
+  const days = streak?.date === rules.localDate() && streak.count > 1 ? `, ${streak.count} days in a row` : '';
+  let dailyNote = 'Same 7 prompts for everyone';
+  if (today) dailyNote = daily.run.done ? `Done today: ${metres(daily.run.height)}${days}` : 'Carry on where you left off';
   const best = load('tok-best', 0);
   show(
     el('p', {}, 'Name something that fits the prompt. The fewer people who would say it, the higher you climb.'),
     el('nav', { className: 'menu' },
-      button('Daily climb', () => (played ? showResults(daily.run) : startDaily()),
-        played ? `Done today: ${metres(daily.run.height)}` : 'Same 7 prompts for everyone'),
-      button('Endless climb', startEndless, best ? `Best: ${metres(best)}` : 'Three misses and it ends'),
+      button('Daily climb', () => (today ? reopen(daily.run) : startDaily()), dailyNote),
+      button('Endless climb', startEndless, best ? `Best: ${metres(best)}` : 'Three misses and it ends. It gets faster'),
       button('Friend duel', showDuel, 'Same prompts, compare heights'),
       button('How to play', showHelp)),
   );
@@ -72,6 +89,7 @@ function showHelp() {
     el('p', {}, `You get ${rules.SECONDS} seconds and one answer per prompt. A wrong answer or an empty clock climbs nothing.`),
     el('p', {}, 'Common answers climb 100 m. The rarest, a Seed of Knowledge, climbs 1,000 m.'),
     el('p', {}, `Vine Link: start your answer with the last letter of your previous one and climb ${rules.VINE_BONUS} m extra. After “lion”, an answer starting with N links. A miss cuts the vine.`),
+    el('p', {}, 'Sure a rejected answer was right? Wrong answers that keep coming up get researched, and the correct ones are added.'),
     back,
   );
   back.focus();
@@ -89,7 +107,7 @@ function showDuel() {
     }
     // If you already climbed this duel, go straight to the comparison.
     const mine = load('tok-duels', {})[duel.code];
-    if (mine) showResults({ ...mine, rival: duel.rival ?? mine.rival });
+    if (mine) reopen({ ...mine, rival: duel.rival ?? mine.rival });
     else startDuel(duel.code, duel.rival);
   };
   show(
@@ -115,15 +133,69 @@ const startEndless = () => startRun({ mode: 'endless' }, rules.shuffle(bank.prom
 const startDuel = (code, rival) => startRun({ mode: 'duel', code, rival }, seededPrompts(code));
 
 function startRun(details, prompts) {
-  run = { ...details, prompts, results: [], height: 0, misses: 0, letter: '' };
-  art.resetScene({ isEndless: run.mode === 'endless', rivalMetres: run.rival ?? null });
+  run = { results: [], height: 0, misses: 0, letter: '', end: 0, ...details, prompts };
+  replayClimb(run);
   $('title').hidden = true;
   $('hud').hidden = false;
+  showHeight(run.height);
   askPrompt();
 }
 
+// Daily climbs and duels are saved after every step, so a refresh neither loses your
+// climb nor gives you a second try. Endless climbs are not saved.
+function saveProgress(done) {
+  const { mode, code, rival, date, results, height, misses, letter, end } = run;
+  const progress = { mode, code, rival, date, results, height, misses, letter, end, done };
+  if (mode === 'daily') save('tok-daily', { date, run: progress });
+  if (mode === 'duel') save('tok-duels', { ...load('tok-duels', {}), [code]: progress });
+  return progress;
+}
+
+// Opens a saved climb: its results if it is finished, otherwise the next prompt.
+function reopen(saved) {
+  if (saved.done) showResults(saved);
+  else if (saved.results.length >= rules.ROUNDS) { run = saved; endRun(); }
+  else startRun(saved, seededPrompts(saved.mode === 'daily' ? saved.date : saved.code));
+}
+
+// Puts the climber and every branch back where a climb left them.
+function replayClimb({ mode, rival, results }) {
+  art.resetScene({ isEndless: mode === 'endless', rivalMetres: rival ?? null });
+  let total = 0;
+  for (const turn of results) {
+    if (!turn.answer) continue;
+    total += turn.metres;
+    art.climbTo(total, turn.tier, turn.linked);
+  }
+}
+
+// Counts the height up on screen, and announces a new part of the tree.
+let shownHeight = 0;
+function showHeight(target, animate = false) {
+  const from = shownHeight, start = performance.now();
+  const endless = run.mode === 'endless';
+  shownHeight = target;
+  if (!animate) { $('height').textContent = metres(target); return; }
+  const step = (now) => {
+    if (shownHeight !== target) return; // a newer climb took over
+    const t = Math.min(1, (now - start) / 900);
+    $('height').textContent = metres(Math.round((from + (target - from) * t) / 10) * 10);
+    if (t < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+
+  const zone = rules.zoneIndex(target, endless);
+  if (zone > rules.zoneIndex(from, endless)) {
+    const { name } = rules.ZONES[zone];
+    $('zone').textContent = name[0].toUpperCase() + name.slice(1);
+    $('zone').classList.remove('show');
+    void $('zone').offsetWidth; // makes the browser restart the animation
+    $('zone').classList.add('show');
+    sound.zone();
+  }
+}
+
 function updateHud() {
-  $('height').textContent = metres(run.height);
   const round = run.results.length;
   $('progress').textContent = run.mode === 'endless'
     ? `${3 - run.misses} ${run.misses === 2 ? 'slip' : 'slips'} left`
@@ -134,12 +206,13 @@ function updateHud() {
 
 function askPrompt() {
   updateHud();
+  const seconds = rules.secondsFor(run.mode, run.results.length);
   const prompt = run.prompts[run.results.length % run.prompts.length];
   const input = el('input', {
     id: 'answer', maxLength: 60, autocomplete: 'off', autocapitalize: 'off', spellcheck: false, enterKeyHint: 'go',
   });
-  const chunks = Array.from({ length: rules.SECONDS }, () => el('i'));
-  const timer = el('div', { className: 'timer', role: 'img', ariaLabel: `${rules.SECONDS} second timer` }, ...chunks);
+  const chunks = Array.from({ length: seconds }, () => el('i'));
+  const timer = el('div', { className: 'timer', role: 'img', ariaLabel: `${seconds} second timer` }, ...chunks);
 
   const submit = (event) => {
     event.preventDefault();
@@ -168,10 +241,16 @@ function askPrompt() {
 
   // Compare against a fixed end time. Counting ticks would drift, because browsers
   // slow timers down in background tabs.
-  const end = Date.now() + rules.SECONDS * 1000;
+  // A reopened climb keeps the end time it already had.
+  const end = run.end || Date.now() + seconds * 1000;
+  run.end = end;
+  saveProgress(false);
+  let lastLeft = seconds;
   clearInterval(ticking);
   ticking = setInterval(() => {
     const left = Math.ceil((end - Date.now()) / 1000);
+    if (left <= 5 && left > 0 && left !== lastLeft) sound.tick();
+    lastLeft = left;
     chunks.forEach((chunk, i) => chunk.classList.toggle('gone', i >= left));
     timer.classList.toggle('low', left <= 5);
     if (left <= 0) finishTurn(prompt, null);
@@ -185,16 +264,20 @@ function finishTurn(prompt, text) {
   run.results.push(turn);
   run.height += turn.metres;
   run.letter = turn.letter;
-
+  run.end = 0; // the next prompt gets a fresh clock
   if (turn.answer) {
     recordAnswer(prompt.id, turn.answer);
-    art.climbTo(run.height, turn.tier, turn.linked);
+    sound.launch();
+    art.climbTo(run.height, turn.tier, turn.linked, () => sound.land(turn.tier, turn.linked));
+    showHeight(run.height, true);
   } else {
     run.misses++;
+    sound.miss();
     // The same miss 5 times gets researched, in case the bank is the one that's wrong.
     if (text) recordWrong(prompt.id, rules.normalize(text));
     art.slip();
   }
+  saveProgress(false);
   updateHud();
   $('progress').textContent = run.mode === 'endless' ? $('progress').textContent : `${run.results.length} of ${rules.ROUNDS}`;
 
@@ -227,30 +310,32 @@ function finishTurn(prompt, text) {
 // ---------- the end ----------
 
 function endRun() {
-  // Keep only what the results screen needs.
-  const { mode, code, rival, results, height, date } = run;
-  const finished = { mode, code, rival, results, height };
-  if (mode === 'daily') save('tok-daily', { date, run: finished });
-  if (mode === 'endless') {
-    finished.record = height > load('tok-best', 0);
-    if (finished.record) save('tok-best', height);
+  const finished = saveProgress(true);
+  sound.finish();
+  if (finished.mode === 'endless') {
+    finished.record = finished.height > load('tok-best', 0);
+    if (finished.record) save('tok-best', finished.height);
   }
-  if (mode === 'duel') save('tok-duels', { ...load('tok-duels', {}), [code]: finished });
+  if (finished.mode === 'daily') save('tok-streak', rules.nextStreak(load('tok-streak', null), finished.date));
   showResults(finished);
+}
+
+// "You reached the old trunk, 340 m short of the great branches."
+function zoneSummary(height, endless) {
+  const index = rules.zoneIndex(height, endless);
+  const next = endless && index === 4 ? null : rules.ZONES[index + 1];
+  return `You reached ${rules.ZONES[index].name}${next ? `, ${metres(next.from - height)} short of ${next.name}` : ''}.`;
 }
 
 function showResults(finished) {
   const { mode, code, rival, results, height } = finished;
-  const comparing = mode === 'duel' && rival !== null;
+  const comparing = mode === 'duel' && (rival ?? null) !== null;
   $('title').hidden = true;
   $('hud').hidden = true;
 
   // Opened from the menu or a code, so the climber still has to be put in place.
-  if (!run || comparing) {
-    run = null;
-    art.resetScene({ isEndless: mode === 'endless', rivalMetres: comparing ? rival : null });
-    if (height) art.climbTo(height, results.findLast((r) => r.answer).tier, false);
-  }
+  if (!run) replayClimb(finished);
+  run = null;
 
   let headline = `You climbed ${metres(height)}`;
   if (finished.record) headline = `New best: ${metres(height)}`;
@@ -261,22 +346,21 @@ function showResults(finished) {
   }
 
   const shareCode = `${code}-${height}`;
-  const copy = button('Copy code', async () => {
-    try {
-      await navigator.clipboard.writeText(shareCode);
-      copy.textContent = 'Copied';
-    } catch {
-      copy.textContent = 'Select the code and copy it';
-    }
-  });
+  // Link to the game too, once it lives on a real web address.
+  const link = location.protocol === 'https:' ? `\n${location.origin}${location.pathname}` : '';
+  const title = { daily: `Tree of Knowledge, ${finished.date}`, endless: 'Tree of Knowledge, endless climb' }[mode];
+  const streak = load('tok-streak', null);
   show(
     el('h2', { role: 'status' }, headline),
     comparing ? el('p', {}, `You ${metres(height)}, friend ${metres(rival)}`) : null,
     mode === 'duel' ? el('p', {}, comparing
       ? 'Send your code back so they can see the result too:'
       : 'Send this code to a friend. They get the same prompts and your height to beat:') : null,
-    mode === 'duel' ? el('div', { className: 'row' }, el('span', { className: 'code' }, shareCode), copy) : null,
-    mode === 'daily' ? el('p', { className: 'quiet' }, 'Seven new prompts arrive at midnight.') : null,
+    mode === 'duel' ? el('div', { className: 'row' }, el('span', { className: 'code' }, shareCode), copyButton('Copy code', shareCode)) : null,
+    el('p', { className: 'quiet' }, zoneSummary(height, mode === 'endless')),
+    mode === 'daily' ? el('p', { className: 'quiet' },
+      `${streak?.count > 1 ? `${streak.count} days in a row. ` : ''}Seven new prompts arrive at midnight.`) : null,
+    title ? copyButton('Copy result to share', rules.shareText(title, results, height) + link) : null,
     el('ol', { className: 'results' }, ...results.map((r) => el('li', {},
       el('span', r.answer ? { style: `color:${rules.TIERS[r.tier].color}` } : { className: 'miss' },
         r.answer ? `${r.answer}${r.linked ? ' (vine link)' : ''}` : 'Miss'),
@@ -290,6 +374,10 @@ function showResults(finished) {
 // ---------- start up ----------
 
 $('quit').onclick = showMenu;
+
+const labelSound = () => { $('sound').textContent = sound.isMuted() ? 'Sound off' : 'Sound on'; };
+$('sound').onclick = () => { sound.toggleMute(); labelSound(); };
+labelSound();
 
 try {
   const response = await fetch('prompts.json');

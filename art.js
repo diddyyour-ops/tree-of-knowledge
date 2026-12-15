@@ -154,6 +154,7 @@ let chunks = new Map();    // painted slices of tree, by slice number
 let sky, farTrees, clouds; // pre-painted pictures
 let endless = false;       // endless trees never reach a top
 let camera = 0;            // which "up" sits at the climber's line on screen
+let rings;                 // glowing rings from rare landings
 let climber, ghost, trail, leaves, jump; // a `spot` in the trail is one landing branch
 
 const footLine = () => Math.round(H * (W < 250 ? 0.44 : 0.5)); // screen row for the feet
@@ -531,12 +532,30 @@ function draw(time) {
   drawScarf(x + shake, y + breathe, time, flip, jump ? 1 : 0, SPRITE_COLORS);
   drawSprite(jump ? LEAP : STAND, x + shake, y, SPRITE_COLORS, flip);
 
+  for (const ring of rings) {
+    if (ring.age < 0) continue;
+    const size = ring.age * 110, dots = 48;
+    ctx.globalAlpha = 1 - ring.age / 0.8;
+    ctx.fillStyle = ring.color;
+    for (let i = 0; i < dots; i++) {
+      const angle = (i / dots) * Math.PI * 2;
+      ctx.fillRect(Math.round(ring.x + Math.cos(angle) * size), Math.round(screenY(ring.up) + Math.sin(angle) * size), 2, 2);
+    }
+    ctx.globalAlpha = 1;
+  }
   for (const leaf of leaves) {
     ctx.fillStyle = leaf.color;
     ctx.fillRect(Math.round(leaf.x), screenY(leaf.up), leaf.size, 1);
   }
   drawClouds(time, true);
   if (ghost) drawRail();
+
+  // Painting a slice is slow enough to see, so while the climber rests, get the next
+  // ones ready: one per frame, as high as the longest possible jump can reach.
+  if (jump) return;
+  for (let i = topIndex + 1; i <= topIndex + 2; i++) {
+    if (!chunks.has(i)) { chunks.set(i, paintChunk(i)); break; }
+  }
 }
 
 // ---------- movement ----------
@@ -565,6 +584,8 @@ function frame(time) {
     leaf.vy -= 60 * seconds; // gravity
   }
   leaves = leaves.filter((leaf) => leaf.age < 1.3);
+  for (const ring of rings) ring.age += seconds;
+  rings = rings.filter((ring) => ring.age < 0.8);
 
   camera = calm.matches ? climber.up : mix(camera, climber.up, 1 - Math.exp(-seconds * 6));
   draw(calm.matches ? 0 : time);
@@ -576,11 +597,18 @@ function land() {
   Object.assign(climber, { up: spot.up, x: spot.x, side: spot.side });
   trail.push(spot);
   jump = null;
+  spot.onLand?.();
   if (calm.matches) return;
-  for (let i = 0; i < 26; i++) {
+  // Rarer answers land harder: more leaves, a camera bump and rings of light.
+  const power = spot.tier + (spot.linked ? 1 : 0);
+  camera -= 2 + power * 1.5;
+  for (let i = 0; i < Math.max(0, spot.tier - 2); i++) {
+    rings.push({ x: spot.x, up: spot.up + 8, age: -i * 0.14, color: spot.color });
+  }
+  for (let i = 0; i < 14 + power * 12; i++) {
     leaves.push({
       x: spot.x, up: spot.up, age: 0, size: i % 3 ? 2 : 1, color: i % 4 ? spot.color : '#ffffff',
-      vx: (Math.random() - 0.5) * 130, vy: 15 + Math.random() * 65,
+      vx: (Math.random() - 0.5) * (90 + power * 25), vy: 15 + Math.random() * (45 + power * 12),
     });
   }
 }
@@ -594,6 +622,7 @@ export function resetScene({ isEndless = false, rivalMetres = null } = {}) {
   climber = { up: 0, x: Math.round(W / 2) - 4, side: -1, slip: 0 };
   trail = [{ up: 0, x: climber.x }];
   leaves = [];
+  rings = [];
   jump = null;
   camera = 0;
   ghost = rivalMetres === null ? null : {
@@ -601,14 +630,14 @@ export function resetScene({ isEndless = false, rivalMetres = null } = {}) {
   };
 }
 
-// Sends the climber up to a new total height.
-export function climbTo(totalMetres, tierIndex, linked) {
+// Sends the climber up to a new total height. onLand runs when the feet touch down.
+export function climbTo(totalMetres, tierIndex, linked, onLand) {
   if (jump) land(); // finish the last jump at once if the player is very quick
   const up = toUp(totalMetres);
   // With a rival on the right-hand side, stay on the left so they never overlap.
   const side = ghost ? -1 : -climber.side;
   const color = TIERS[tierIndex].color;
-  const to = { up, side, x: perchX(up, side), color, linked, perch: paintPerch(side, color) };
+  const to = { up, side, x: perchX(up, side), color, linked, onLand, tier: tierIndex, perch: paintPerch(side, color) };
   jump = { from: { up: climber.up, x: climber.x }, to, age: 0, hook: 0, flip: to.x < climber.x };
   if (calm.matches) land();
 }
