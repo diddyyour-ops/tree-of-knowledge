@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <!-- interactive-widget makes the page shrink when a phone keyboard opens,
+       so the answer box stays visible. -->
+  <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+  <title>Tree of Knowledge</title>
+  <meta name="description" content="Name something nobody else will. The rarer your answer, the higher you climb.">
+  <link rel="icon" href="data:,">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Jersey+10&family=Pixelify+Sans:wght@600&display=swap">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- The tree and the climber are painted here by art.js. -->
+  <canvas id="scene" aria-hidden="true"></canvas>
+
+  <!-- Height and progress, shown while climbing. -->
+  <header id="hud" hidden>
+    <p id="height"></p>
+    <p id="progress"></p>
+    <button id="quit" type="button">Quit</button>
+  </header>
+
+  <h1 id="title">Tree of<br>Knowledge</h1>
+
+  <!-- The dialogue box. main.js swaps its contents for each screen. -->
+  <main id="box"><p>Loading…</p></main>
+
+  <script type="module" src="main.js"></script>
+  <script>
+    // Browsers refuse to load modules from a double-clicked file, so explain the fix.
+    if (location.protocol === 'file:') {
+      document.getElementById('box').textContent =
+        'This page needs a local server. In a terminal, go to this folder, run "python3 -m http.server 8123", then open http://localhost:8123';
+    }
+  </script>
+  <noscript>Tree of Knowledge needs JavaScript turned on.</noscript>
+</body>
+</html>

@@ -1,0 +1,166 @@
+:root {
+  --night: #05040f;
+  --ink: #000;
+  --paper: #fff;
+  --mist: #a9b1ea;   /* quieter text */
+  --sap: #5ff0ff;    /* glowing cyan: focus, vines, the timer */
+  --scarf: #ff5c78;  /* warnings and misses */
+  --edge: 4px;       /* thickness of every pixel border */
+}
+
+* { box-sizing: border-box; margin: 0; }
+[hidden] { display: none !important; }
+
+body {
+  height: 100dvh;
+  overflow: hidden;
+  background: var(--night);
+  color: var(--paper);
+  font: 400 1.5rem/1.2 "Jersey 10", ui-monospace, monospace;
+}
+
+#scene {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  image-rendering: pixelated; /* keep the pixels crisp when the picture is scaled up */
+}
+
+/* Title */
+#title {
+  position: fixed;
+  top: 5vh;
+  left: 0;
+  right: 0;
+  text-align: center;
+  font-family: "Pixelify Sans", ui-monospace, monospace;
+  font-size: clamp(2.75rem, 9vmin, 5.5rem);
+  font-weight: 600;
+  line-height: 0.9;
+  text-shadow: 0 var(--edge) 0 #4a3aa3, 0 calc(var(--edge) * 2) 0 #17133a;
+}
+
+/* Height and progress */
+#hud {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 1.25rem;
+  padding: 1rem 1.25rem;
+  text-shadow: 0 2px 0 #000, 2px 0 0 #000, -2px 0 0 #000, 0 -2px 0 #000;
+}
+#height { font-size: 2.75rem; line-height: 1; }
+#quit { margin-left: auto; }
+
+/* Dialogue box. The four shadows sit outside each side but leave the corner
+   squares empty, which gives the stepped corners of old RPG text boxes. */
+#box {
+  position: fixed;
+  left: 50%;
+  bottom: calc(var(--edge) + 1.25rem);
+  transform: translateX(-50%);
+  width: min(42rem, 100% - 2.5rem);
+  max-height: 62dvh;
+  overflow-y: auto;
+  scrollbar-color: #4a3aa3 #000;
+  padding: 1.25rem 1.5rem;
+  background: var(--ink);
+  box-shadow:
+    0 calc(var(--edge) * -1) 0 var(--paper),
+    0 var(--edge) 0 var(--paper),
+    calc(var(--edge) * -1) 0 0 var(--paper),
+    var(--edge) 0 0 var(--paper);
+}
+#box > * + * { margin-top: 0.75rem; }
+#box h2 { font-size: 2.125rem; font-weight: 400; line-height: 1; text-wrap: balance; }
+.quiet { color: var(--mist); }
+.miss { color: var(--scarf); }
+
+/* Buttons look like RPG menu lines: a pointer appears beside the chosen one. */
+button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0.35rem 0.5rem 0.35rem 1.75rem;
+  position: relative;
+  text-align: left;
+  cursor: pointer;
+}
+button::before {
+  content: "";
+  position: absolute;
+  left: 0.5rem;
+  top: 50%;
+  width: 12px;
+  height: 12px;
+  margin-top: -6px;
+  background: var(--sap);
+  clip-path: polygon(0 0, 33% 0, 33% 17%, 67% 17%, 67% 33%, 100% 33%, 100% 67%, 67% 67%, 67% 83%, 33% 83%, 33% 100%, 0 100%);
+  opacity: 0;
+}
+button:hover, button:focus-visible { color: var(--sap); }
+button:hover::before, button:focus::before { opacity: 1; }
+button:focus-visible { outline: 2px solid var(--sap); outline-offset: 0; }
+
+.menu { display: grid; }
+.menu button { font-size: 1.875rem; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 1rem; }
+.menu small { font-size: 1.375rem; color: var(--mist); }
+.row { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; align-items: center; }
+
+/* Answer entry */
+label { display: block; }
+input {
+  flex: 1 1 10rem;
+  min-width: 0;
+  font: inherit;
+  font-size: 1.75rem;
+  color: var(--paper);
+  background: #100e2b;
+  border: 0;
+  border-bottom: var(--edge) solid var(--mist);
+  border-radius: 0;
+  padding: 0.4rem 0.6rem;
+}
+input:focus { outline: none; border-color: var(--sap); }
+
+/* Timer: a bar that loses one chunk each second. */
+.timer { display: flex; gap: 3px; height: 10px; }
+.timer i { flex: 1; background: var(--sap); }
+.timer i.gone { background: #241b57; }
+.timer.low i:not(.gone) { background: var(--scarf); }
+
+/* Vine letter tile */
+.vine { display: flex; align-items: center; gap: 0.6rem; }
+.letter {
+  flex: none;
+  width: 2rem;
+  line-height: 2rem;
+  text-align: center;
+  font-size: 1.75rem;
+  color: #04122a;
+  background: var(--sap);
+}
+
+/* Results. The box stays low so the climber can be seen above it. */
+#box:has(.results) { max-height: 42dvh; }
+.results { list-style: none; padding: 0; }
+.results li {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 0 1rem;
+  padding: 0.4rem 0;
+  border-top: 2px solid #241b57;
+}
+.results span:first-child { overflow-wrap: anywhere; }
+.results .quiet { grid-column: 1 / -1; font-size: 1.25rem; }
+.code { font-size: 2.25rem; letter-spacing: 0.08em; color: var(--sap); user-select: all; }
+
+@media (max-width: 600px) {
+  #box { padding: 1rem; width: calc(100% - 1.5rem); bottom: calc(var(--edge) + 0.75rem); }
+  #box h2 { font-size: 1.75rem; }
+}
