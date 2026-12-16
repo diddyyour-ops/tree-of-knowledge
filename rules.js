@@ -89,7 +89,7 @@ export const keyOf = (word) => word
   .replace(/\b(?:and|n)\b/g, '')                         // "mac n cheese"
   .replace(/ /g, '')
   .replace(/ies$/, 'y')                                  // berries -> berry
-  .replace(/(?<=ss|sh|ch|x)es$|(?<=..[^s])s$/, '');      // foxes -> fox, dogs -> dog
+  .replace(/^(.*(?:ss|sh|ch|x))es$|^(.*..[^s])s$/, '$1$2'); // foxes -> fox, dogs -> dog
 
 // Turns the compact text in prompts.json into objects the game can use.
 // Raw:    "cougar|puma, hare"   (a comma separates answers, | separates names for one answer)
@@ -102,7 +102,7 @@ export function loadPrompts(raw, extras = {}) {
     text: prompt.text,
     nouns: prompt.nouns?.split(' ') ?? [],
     kinds: prompt.kinds ?? false, // true: "cherry pie" may count as just "pie"
-    extras: new Map((extras[prompt.id]?.split(',') ?? []).map((word) => [keyOf(word), word])),
+    extras: new Map(), // filled by addExtras
     mistakes: new Map(), // misspellings learned from players: 'dotson' -> 'dachshund'
     answers: prompt.answers.split(',').map((entry) => {
       const names = entry.split('|').map((name) => name.trim());
@@ -110,10 +110,19 @@ export function loadPrompts(raw, extras = {}) {
     }),
   }));
 
+  addExtras(prompts, extras);
+
   // Every spelling in the whole game. findAnswer uses it to tell a typo from a
   // different real word: "australia" must not be "corrected" to "austria".
   const known = new Set(prompts.flatMap((p) => p.answers.flatMap((a) => a.spellings)));
   return { prompts, known };
+}
+
+// Adds the rare answers. They are a big download, so the game fetches them after the rest.
+export function addExtras(prompts, extras) {
+  for (const prompt of prompts) {
+    prompt.extras = new Map((extras[prompt.id]?.split(',') ?? []).map((word) => [keyOf(word), word]));
+  }
 }
 
 // Adds answers that research confirmed after players kept typing them.
@@ -219,13 +228,15 @@ export function isPartOfAnswer(text, prompt) {
 
 // Each rule is [letters to find, the sound they make]. They run from top to bottom, so the
 // order matters. Capital letters stand for sounds that need two letters: C = ch, S = sh.
+// (None of them uses a "lookbehind", (?<=...), because iPhones before iOS 16.4 can't read those
+// and the whole game would fail to open.)
 const SOUND_RULES = [
   [/\b(?:p(?=[nst])|[kg](?=n)|w(?=r)|m(?=n))/g, ''], // silent starts: Pterodactyl, Knight, GNome, WRench
   [/ph/g, 'f'],                    // PHoenix
   [/ght/g, 't'],                   // niGHT
   [/gh\b/g, ''],                   // PittsburGH aside, mostly silent: sleiGH
   [/t?ch/g, 'C'],                  // waTCH, CHeese
-  [/sch|sh|(?<=.)[tsc]i(?=o|a)/g, 'S'], // SHark, CroaTIa, aSIa
+  [/sch|sh|(?!^)[tsc]i(?=o|a)/g, 'S'], // SHark, CroaTIa, aSIa
   [/sc(?=[eiy])/g, 's'],           // SCissors
   [/c(?=[eiy])/g, 's'],            // Cereal
   [/ck|c|qu?/g, 'k'],              // duCK, Cat, QUiche
@@ -234,14 +245,19 @@ const SOUND_RULES = [
   [/dg(?=e)|g(?=[eiy])/g, 'j'],    // baDGEr, Giraffe
   [/mb\b/g, 'm'],                  // laMB
   [/le\b/g, 'al'],                 // turtLE sounds like "turtal"
-  [/(?<=[a-z])e\b/g, ''],          // a silent E at the end
-  [/h|(?<=[aeiou])w/g, ''],        // H is often silent: rHino, and so is the W in "yellow"
+  [/([a-z])e\b/g, '$1'],           // a silent E at the end
+  [/h|([aeiou])w/g, '$1'],         // H is often silent: rHino, and so is the W in "yellow"
   [/[aeiouy]+/g, 'a'],             // vowels get mixed up more than anything, so all are equal
   [/ /g, ''],                      // "cockerspaniel"
   [/(.)\1+/g, '$1'],               // double letters: zuCCHini, broCColi
 ];
-export const soundOf = (word) =>
-  SOUND_RULES.reduce((text, [letters, sound]) => text.replace(letters, sound), word);
+const sounds = new Map(); // remembered, because one guess is compared with thousands of answers
+export function soundOf(word) {
+  if (!sounds.has(word)) {
+    sounds.set(word, SOUND_RULES.reduce((text, [letters, sound]) => text.replace(letters, sound), word));
+  }
+  return sounds.get(word);
+}
 
 // Words that are said so differently from how they're written that no rule can help.
 // Left: how players tend to write it. Right: the correct spelling.
@@ -452,7 +468,7 @@ export const climbsDone = (streak) => streak?.total ?? streak?.count ?? 0;
 // Days in a row with a finished daily climb (`count`), and all of them together (`total`).
 // `previous` is what this returned last time, or null.
 export function nextStreak(previous, today) {
-  if (previous?.date === today) return previous;
+  if (previous?.date >= today) return previous; // later than today: you flew west after your climb
   const [year, month, day] = today.split('-').map(Number);
   const yesterday = localDate(new Date(year, month - 1, day - 1));
   return {
@@ -460,6 +476,17 @@ export function nextStreak(previous, today) {
     total: climbsDone(previous) + 1,
     date: today,
   };
+}
+
+// Your streak after comparing it with the one saved online: whichever has more climbs.
+export const furthestStreak = (mine, { climbs, streak, day }) =>
+  (climbs > climbsDone(mine) ? { count: streak, total: climbs, date: day } : mine);
+
+// A recovery code is a player's secret ticket: 32 letters and numbers, usually with dashes.
+// Returns it without them, or null if it can't be one.
+export function parseTicket(text) {
+  const ticket = text.trim().toLowerCase().replace(/-/g, '');
+  return /^[0-9a-f]{32}$/.test(ticket) ? ticket : null;
 }
 
 // A result to post anywhere. It shows how you did without giving away any answers.

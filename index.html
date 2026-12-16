@@ -7,6 +7,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
   <title>Tree of Knowledge</title>
   <meta name="description" content="A trivia climb through the alphabet. Every answer lights its letters on the tree, and only new letters lift you.">
+  <!-- Lets an iPhone open the game from the Home Screen like an app. -->
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Tree of Knowledge">
   <link rel="icon" href="data:,">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -36,14 +39,21 @@
   <!-- The dialogue box. main.js swaps its contents for each screen. -->
   <main id="box"><p>Loading…</p></main>
 
-  <script type="module" src="main.js"></script>
   <script>
+    // If the game can't even start, say so instead of "Loading…" forever.
+    addEventListener('error', () => {
+      const box = document.getElementById('box');
+      if (box.textContent === 'Loading…') {
+        box.textContent = 'The game couldn’t start. Refresh the page, or update your browser: iPhones need iOS 15.4 or newer.';
+      }
+    }, true); // "true" also catches a file that couldn't be downloaded
     // Browsers refuse to load modules from a double-clicked file, so explain the fix.
     if (location.protocol === 'file:') {
       document.getElementById('box').textContent =
         'This page needs a local server. In a terminal, go to this folder, run "python3 -m http.server 8123", then open http://localhost:8123';
     }
   </script>
+  <script type="module" src="main.js"></script>
   <noscript>Tree of Knowledge needs JavaScript turned on.</noscript>
 </body>
 </html>

@@ -18,6 +18,7 @@ begin
   assert s->>'prompts' is null, 'the host sees the prompts before anyone has joined';
   guest := public.duel_join(code, 'ghostfire'); g := (guest->>'ticket')::uuid;
   assert public.duel_join(code)->>'error' = 'full', 'a third player got in';
+  assert public.duel_join(code, 'ghostfire', g)->>'ticket' = g::text, 'a guest whose reply got lost is locked out';
   assert public.duel_state(code, gen_random_uuid())->>'error' = 'missing', 'a stranger can watch a duel';
 
   assert public.duel_state(code, g)->>'rivalSkin' = 'saint', 'the guest sees the wrong skin on the host';
@@ -55,12 +56,22 @@ begin
   assert public.leaderboard_join('sh1t_lord')->>'error' = 'rude', 'a rude name with numbers was allowed';
   assert public.leaderboard_submit(gen_random_uuid(), null, 100)->>'error' = 'unknown', 'a made-up ticket can score';
 
+  assert public.leaderboard_join('zz_test_fox', ticket)->>'ticket' = ticket::text, 'a player whose reply got lost loses the name';
+  assert public.leaderboard_join('zz_test_fox', gen_random_uuid())->>'error' = 'taken', 'a name can be stolen';
+
+  -- Progress saved online only goes up, and needs the right ticket.
+  perform public.player_sync(ticket, 14, 3, '2026-12-14');
+  s := public.player_sync(ticket, 0, 0, null);
+  assert (s->>'climbs')::int = 14 and (s->>'streak')::int = 3 and s->>'name' = 'zz_test_fox', 'an empty browser wiped the saved progress';
+  assert public.player_sync(gen_random_uuid(), 1, 1, '2026-12-14')->>'error' = 'unknown', 'a made-up ticket has progress';
+
   -- Endless keeps the best climb, in one row.
   perform public.leaderboard_submit(ticket, null, 900000);
   s := public.leaderboard_submit(ticket, null, 100);
   assert (s->'me'->>'height')::int = 900000, 'a lower climb replaced the best one';
   s := public.leaderboard_submit(ticket, null, 1000000);
   assert (s->'me'->>'height')::int = 1000000 and (s->'me'->>'rank')::int = 1, 'a better climb was not recorded';
+  assert (public.player_sync(ticket, 0, 0, null)->>'best')::int = 1000000, 'the best endless climb is not brought back';
   assert (select count(*) from public.scores where player = ticket) = 1, 'endless climbs pile up';
 
   -- Daily keeps the first one, because everyone gets a single try.

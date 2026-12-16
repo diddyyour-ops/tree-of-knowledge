@@ -230,6 +230,38 @@ test('zones, timer speed-up and streaks', () => {
   assert.equal(R.nextStreak({ count: 1, total: 4, date: '2026-12-10' }, '2026-12-14').total, 5);
   assert.equal(R.nextStreak({ count: 3, date: '2026-12-13' }, '2026-12-14').total, 4);
   assert.equal(R.nextStreak({ count: 1, total: 4, date: '2026-12-14' }, '2026-12-14').total, 4);
+  // Flying west can make it yesterday again. That must not break the streak.
+  assert.equal(R.nextStreak({ count: 10, total: 10, date: '2026-12-15' }, '2026-12-14').count, 10);
+});
+
+test('progress saved online only replaces yours when it is further', () => {
+  const mine = { count: 2, total: 6, date: '2026-12-14' };
+  assert.equal(R.furthestStreak(mine, { climbs: 6, streak: 6, day: '2026-12-01' }), mine);
+  assert.equal(R.furthestStreak(null, { climbs: 0, streak: 0, day: null }), null);
+  assert.deepEqual(R.furthestStreak(null, { climbs: 14, streak: 3, day: '2026-12-14' }),
+    { count: 3, total: 14, date: '2026-12-14' });
+});
+
+test('recovery codes may be pasted with dashes, spaces or capitals', () => {
+  const code = '0123456789abcdef0123456789abcdef';
+  assert.equal(R.parseTicket(` ${code.toUpperCase()}\n`), code);
+  assert.equal(R.parseTicket('01234567-89ab-cdef-0123-456789abcdef'), code);
+  for (const junk of ['', 'KQXT', code.slice(1), `${code}0`, code.replace('a', 'g')]) assert.equal(R.parseTicket(junk), null);
+});
+
+test('rare answers count once they have been added', () => {
+  const late = R.loadPrompts(read('./prompts.json'));
+  const ask = () => R.findAnswer('Ypsilanti', late.prompts.find((p) => p.id === 'us-cities'), late.known);
+  assert.equal(ask(), null);
+  R.addExtras(late.prompts, extras);
+  assert.ok(ask());
+});
+
+test('no file uses a regex that older iPhones cannot read', () => {
+  for (const file of ['main', 'rules', 'art', 'skins', 'pixels', 'sound', 'database']) {
+    const code = readFileSync(new URL(`./${file}.js`, import.meta.url), 'utf8').replace(/\/\/.*/g, '');
+    assert.doesNotMatch(code, /\(\?<[=!]/, file);
+  }
 });
 
 test('shared results never contain the answers', () => {

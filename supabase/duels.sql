@@ -50,8 +50,9 @@ begin
   return json_build_object('code', room.code, 'ticket', room.host);
 end $$;
 
--- Takes the empty seat. The row lock means two people can't both get it.
-create function public.duel_join(p_code text, p_skin text default 'scarf')
+-- Takes the empty seat. The row lock means two people can't both get it. The guest's game
+-- makes up the ticket, so if our reply gets lost it can ask again and still get its seat.
+create function public.duel_join(p_code text, p_skin text default 'scarf', p_ticket uuid default gen_random_uuid())
 returns json language plpgsql security definer set search_path = '' as $$
 declare room public.duels;
 begin
@@ -59,8 +60,8 @@ begin
   if not found or room.host_seen < now() - interval '10 minutes' then
     return json_build_object('error', 'missing');
   end if;
-  if room.guest is not null then return json_build_object('error', 'full'); end if;
-  update public.duels set guest = gen_random_uuid(), guest_seen = now(), guest_skin = p_skin
+  if room.guest <> p_ticket then return json_build_object('error', 'full'); end if;
+  update public.duels set guest = p_ticket, guest_seen = now(), guest_skin = p_skin
   where code = p_code returning * into room;
   return json_build_object('code', room.code, 'ticket', room.guest);
 end $$;
@@ -140,7 +141,7 @@ begin
   return public.duel_state(p_code, p_ticket);
 end $$;
 
-revoke all on function public.duel_create(text[], text), public.duel_join(text, text),
+revoke all on function public.duel_create(text[], text), public.duel_join(text, text, uuid),
   public.duel_state(text, uuid), public.duel_answer(text, uuid, smallint, text) from public;
-grant execute on function public.duel_create(text[], text), public.duel_join(text, text),
+grant execute on function public.duel_create(text[], text), public.duel_join(text, text, uuid),
   public.duel_state(text, uuid), public.duel_answer(text, uuid, smallint, text) to anon, authenticated;

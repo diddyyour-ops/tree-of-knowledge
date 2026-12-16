@@ -29,13 +29,27 @@ supabase.com. It undoes everything it does.
    **Do this before the new prompts go live.** The database refuses any duel that picks a prompt
    it doesn't know, and the game then blames the internet connection.
 
+## Names and progress
+
+Skins and streaks are saved in the player's browser. Once a player adds a username, a copy is kept
+online too. Their recovery code (Leaderboard, then Recovery code) brings it back on any device.
+
+## After the new version goes live
+
+The first version of the game still calls `record_answer`. Once nobody can open that version, delete
+it as described in `supabase/schema.sql`.
+
 ## Where things are
 
 | File | What it does |
 |---|---|
 | `rules.js` | Matching answers, scoring, daily prompts. No drawing or clicking. |
 | `main.js` | Every screen, and the flow of a climb or duel |
-| `art.js`, `sound.js` | The painted tree, and the sounds |
+| `art.js` | Paints the tree and the sky, and moves the climbers |
+| `skins.js` | The climbers: how each looks, jumps and lands. Add new skins here. |
+| `pixels.js` | Small drawing tools that `art.js` and `skins.js` share |
+| `sound.js` | The sounds |
 | `database.js` | Talks to Supabase |
+| `rules.test.js`, `art.test.js` | The tests. The second plays every skin's jump on a pretend canvas. |
 | `supabase/` | The database's tables and functions |
 | `supabase/review.md` | How to research wrong answers that keep coming up |

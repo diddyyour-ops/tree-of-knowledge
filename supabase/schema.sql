@@ -72,17 +72,11 @@ revoke all on function public.record_wrong(text, text) from public;
 grant execute on function public.record_wrong(text, text) to anon, authenticated;
 
 -- Saves a research verdict. Only the project owner can run it.
--- If the guess was right, the times people typed it become its live count.
 create function public.review_guess(p_prompt text, p_guess text, p_accepted_as text, p_note text)
 returns void language plpgsql set search_path = '' as $$
-declare times bigint;
 begin
   update public.wrong_answers set reviewed = true, accepted_as = p_accepted_as, note = p_note
-  where prompt_id = p_prompt and guess = p_guess and not reviewed returning n into times;
+  where prompt_id = p_prompt and guess = p_guess and not reviewed;
   if not found then raise exception 'no unreviewed guess % / %', p_prompt, p_guess; end if;
-  if p_accepted_as is not null then
-    insert into public.answer_counts (prompt_id, answer, n) values (p_prompt, p_accepted_as, times)
-    on conflict (prompt_id, answer) do update set n = public.answer_counts.n + excluded.n;
-  end if;
 end $$;
 revoke all on function public.review_guess(text, text, text, text) from public, anon, authenticated;

@@ -1,7 +1,11 @@
--- Leaderboards. Visitors can't touch these tables; they can only call the three functions below.
+-- Leaderboards. Visitors can't touch these tables; they can only call the four functions below.
 create table public.players (
   ticket uuid primary key default gen_random_uuid(), -- secret that proves the name is yours
   name text not null check (name ~ '^[A-Za-z0-9_]{3,16}$'),
+  -- A copy of the player's progress, so a recovery code can bring it back. Climbs unlock skins.
+  climbs int not null default 0 check (climbs between 0 and 100000),
+  streak int not null default 0 check (streak between 0 and climbs),
+  last_day date,                                     -- the last daily climb
   created_at timestamptz not null default now()
 );
 create unique index players_name on public.players (lower(name)); -- "Fox" and "fox" are one name
@@ -20,23 +24,39 @@ alter table public.players enable row level security;
 alter table public.scores enable row level security;
 revoke all on public.players, public.scores from anon, authenticated;
 
--- Claims a name and returns its ticket. Everyone sees these names, so ones containing a rude
+-- Claims a name for a ticket. The player's game makes up the ticket, so if our reply gets lost
+-- it can ask again and still get its name. Everyone sees these names, so ones containing a rude
 -- word are refused, also when it is spelled with numbers or underscores ("sh1t", "s_h_i_t").
 -- A word list never catches everything. To remove a player and their scores by hand, run:
 --   delete from public.players where lower(name) = lower('TheirName');
 -- shortcut: at most 100,000 names, so a spammer can't fill the database; add a limit per
 -- visitor if the cap is ever reached.
-create function public.leaderboard_join(p_name text)
+create function public.leaderboard_join(p_name text, p_ticket uuid default gen_random_uuid())
 returns json language plpgsql security definer set search_path = '' as $$
-declare mine uuid;
 begin
   if translate(lower(p_name), '013457_', 'oieast') ~
     'fuck|shit|cunt|nigg|fagg|bitch|whore|slut|hitler|nazi|porn|penis|vagina|retard|trann[iy]|kike|chink|rapist|pedoph'
   then return json_build_object('error', 'rude'); end if;
   if (select count(*) from public.players) >= 100000 then return json_build_object('error', 'busy'); end if;
-  insert into public.players (name) values (p_name) on conflict do nothing returning ticket into mine;
-  if mine is null then return json_build_object('error', 'taken'); end if;
-  return json_build_object('ticket', mine);
+  insert into public.players (ticket, name) values (p_ticket, p_name)
+  on conflict (ticket) do update set name = excluded.name;
+  return json_build_object('ticket', p_ticket);
+exception when unique_violation then return json_build_object('error', 'taken');
+end $$;
+
+-- Keeps the player's progress if it is further than what is saved, then returns what is saved.
+-- shortcut: the game counts the climbs, not the database, so a cheat can send a made-up number;
+-- count the rows in scores instead if skins ever cost something.
+create function public.player_sync(p_ticket uuid, p_climbs int, p_streak int, p_day date)
+returns json language plpgsql security definer set search_path = '' as $$
+declare me public.players;
+begin
+  update public.players set climbs = p_climbs, streak = p_streak, last_day = p_day
+  where ticket = p_ticket and (p_climbs > climbs or (p_climbs = climbs and p_day > last_day));
+  select * into me from public.players where ticket = p_ticket;
+  if not found then return json_build_object('error', 'unknown'); end if;
+  return json_build_object('name', me.name, 'climbs', me.climbs, 'streak', me.streak, 'day', me.last_day,
+    'best', (select coalesce(max(height), 0) from public.scores where player = p_ticket and day is null));
 end $$;
 
 -- The top 10, plus the caller's own place if they have one. Ties go to whoever got there first.
@@ -72,7 +92,7 @@ begin
   return public.leaderboard_top(p_day, p_ticket);
 end $$;
 
-revoke all on function public.leaderboard_join(text), public.leaderboard_top(date, uuid),
-  public.leaderboard_submit(uuid, date, int) from public;
-grant execute on function public.leaderboard_join(text), public.leaderboard_top(date, uuid),
-  public.leaderboard_submit(uuid, date, int) to anon, authenticated;
+revoke all on function public.leaderboard_join(text, uuid), public.player_sync(uuid, int, int, date),
+  public.leaderboard_top(date, uuid), public.leaderboard_submit(uuid, date, int) from public;
+grant execute on function public.leaderboard_join(text, uuid), public.player_sync(uuid, int, int, date),
+  public.leaderboard_top(date, uuid), public.leaderboard_submit(uuid, date, int) to anon, authenticated;

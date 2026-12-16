@@ -3,6 +3,7 @@
 
 import * as rules from './rules.js';
 import * as art from './art.js';
+import { SKINS } from './skins.js';
 import * as sound from './sound.js';
 import * as db from './database.js';
 
@@ -10,6 +11,7 @@ const $ = (id) => document.getElementById(id);
 const box = $('box');
 
 let bank;          // { prompts, known } from prompts.json
+let rareAnswers;   // a promise that is kept once extras.json is in the bank too
 let run = null;    // the climb in progress, or null
 let duel = null;   // the live duel in progress, or null
 let ticking = 0;   // the timer's interval id, so it can be stopped
@@ -44,6 +46,32 @@ function load(key, fallback, notebook = 'localStorage') {
 }
 function save(key, value, notebook = 'localStorage') {
   try { window[notebook].setItem(key, JSON.stringify(value)); } catch { /* play on without saving */ }
+}
+
+// A text box where the phone doesn't "correct" what you type.
+function textBox(id, maxLength, more) {
+  const input = el('input', { id, maxLength, autocomplete: 'off', autocapitalize: 'off', spellcheck: false, ...more });
+  input.setAttribute('autocorrect', 'off'); // iPhones only
+  return input;
+}
+
+// Returns a function that runs an online action, one at a time so double clicks do nothing.
+// If the internet fails, it shows `offline` in the `error` line.
+function oneAtATime(error, offline) {
+  let busy = false;
+  return async (action) => {
+    if (busy) return;
+    busy = true;
+    error.textContent = '';
+    try {
+      await action();
+    } catch (problem) {
+      console.warn(problem);
+      error.textContent = offline;
+    } finally {
+      busy = false;
+    }
+  };
 }
 
 // Copies text and says so on the button that was pressed.
@@ -100,9 +128,9 @@ function showMenu() {
   show(
     el('p', {}, 'Every answer lights its letters on the tree, and only new letters lift you. Can you light all 26?'),
     el('nav', { className: 'menu' },
-      button('Daily climb', () => (today ? reopen(daily.run) : startDaily()), { note: dailyNote, ...main }),
+      button('Daily climb', () => (today ? reopen(daily.run) : whenReady(startDaily)), { note: dailyNote, ...main }),
       button('Live duel', showDuel, { note: 'Race a friend in real time' }),
-      button('Endless climb', startEndless, { note: best ? `Best: ${metres(best)}` : 'Three slips and it ends' }),
+      button('Endless climb', () => whenReady(startEndless), { note: best ? `Best: ${metres(best)}` : 'Three slips and it ends' }),
       button('Leaderboard', showLeaderboard, { note: player() ? `Climbing as ${player().name}` : 'See the top climbers' }),
       button('Customize', showCustomize, { note: 'Choose your climber' }),
       button('How to play', showHelp, { note: 'Learn it in a minute' })),
@@ -110,17 +138,17 @@ function showMenu() {
 }
 
 // Puts on the saved skin, or the red scarf if it is still locked, and returns its id.
-// shortcut: climbs are counted in this browser only, so clearing its data locks the skins again
-// and a cheat could unlock them; count them in the database if skins ever cost something.
+// shortcut: the game counts the climbs, not the database, so a cheat could unlock every skin;
+// count them there if skins ever cost something.
 const climbs = () => rules.climbsDone(load('tok-streak', null));
 function wornSkin() {
   const saved = load('tok-skin', null);
-  return art.wearSkin(art.SKINS.find((skin) => skin.id === saved && skin.climbs <= climbs())?.id);
+  return art.wearSkin(SKINS.find((skin) => skin.id === saved && skin.climbs <= climbs())?.id);
 }
 
 function showCustomize() {
   const worn = wornSkin(), done = climbs();
-  const choices = art.SKINS.map((skin) => {
+  const choices = SKINS.map((skin) => {
     const locked = skin.climbs > done;
     const choice = button(skin.name, () => {
       save('tok-skin', skin.id);
@@ -134,9 +162,11 @@ function showCustomize() {
   });
   show(
     el('div', { className: 'top' }, el('h2', {}, 'Customize'), button('Back', showMenu, { className: 'main small' })),
-    el('p', {}, art.SKINS.some((skin) => skin.climbs > done)
+    el('p', {}, SKINS.some((skin) => skin.climbs > done)
       ? 'Choose your climber. Finish daily climbs to unlock the rest.' : 'Choose your climber.'),
     el('div', { className: 'skins' }, ...choices),
+    player() ? null : el('p', { className: 'quiet' },
+      'Your skins are saved only in this browser. An iPhone may clear them if you stay away for a week. Add a name on the Leaderboard and keep its recovery code, and you can always get them back.'),
   );
   choices.find((choice) => choice.ariaPressed === 'true').focus({ preventScroll: true });
 }
@@ -158,40 +188,58 @@ function showHelp() {
 
 // ---------- leaderboards ----------
 
-// Your { name, ticket }, or null if you haven't joined. Without one, no score is ever sent.
-// The ticket is the secret that proves the name is yours, so it never shows on screen.
-const player = () => load('tok-player', null);
+// Your { name, ticket }, or null if you haven't joined. Without one, nothing about you is sent.
+// The ticket is the secret that proves the name is yours. Players see it as their recovery code.
+function player() {
+  const saved = load('tok-player', null);
+  return saved?.name ? saved : null; // only a ticket means the name isn't confirmed yet
+}
+const forgetPlayer = () => save('tok-player', null); // the name was removed from the database
+
+// Saves your daily climbs online, and brings back whatever is further there. Returns false if
+// no player has this ticket.
+async function syncPlayer(ticket) {
+  const online = await db.playerSync(ticket, { ...load('tok-streak', null), total: climbs() });
+  if (online.error) return false;
+  save('tok-player', { name: online.name, ticket });
+  save('tok-streak', rules.furthestStreak(load('tok-streak', null), online));
+  save('tok-alphabet-best', Math.max(load('tok-alphabet-best', 0), online.best));
+  return true;
+}
+// The same, for when nobody is waiting for it.
+function syncQuietly() {
+  const me = player();
+  if (me) syncPlayer(me.ticket).then((found) => { if (!found) forgetPlayer(); }).catch(console.warn);
+}
 
 // Asks for a name the first time, then goes straight to the choice of boards.
 function showLeaderboard() {
   if (player()) { showBoards(); return; }
-  const input = el('input', { id: 'name', maxLength: 16, autocomplete: 'off', autocapitalize: 'off', spellcheck: false });
+  const input = textBox('name', 16);
   const error = el('p', { className: 'miss', role: 'alert' });
   const problems = {
     taken: 'Someone already has that name. Try another.',
     rude: 'Everyone can see this name, so please pick a friendlier one.',
     busy: 'The leaderboard is full right now.',
   };
-  let waiting = false; // ignore double clicks while the database answers
-  const join = async (event) => {
+  const online = oneAtATime(error, 'The game couldn’t reach the leaderboard. Check your connection and try again.');
+  const join = (event) => {
     event.preventDefault();
     const name = rules.parseName(input.value);
     if (!name) { error.textContent = 'Use 3 to 16 letters, numbers or underscores, with no spaces.'; return; }
-    if (waiting) return;
-    waiting = true;
-    error.textContent = '';
-    try {
-      const joined = await db.boardJoin(name);
-      if (joined.ticket) save('tok-player', { name, ticket: joined.ticket });
+    online(async () => {
+      // Saved before it is sent, so if the reply gets lost, trying again still gets your name.
+      const ticket = load('tok-player', null)?.ticket ?? db.newTicket();
+      save('tok-player', { ticket });
+      const joined = await db.boardJoin(name, ticket);
+      if (!joined.error) {
+        save('tok-player', { name, ticket });
+        syncQuietly();
+      }
       if (!error.isConnected) return; // the player moved on meanwhile
-      if (joined.ticket) showBoards();
-      else error.textContent = problems[joined.error];
-    } catch (problem) {
-      console.warn(problem);
-      error.textContent = 'The game couldn’t reach the leaderboard. Check your connection and try again.';
-    } finally {
-      waiting = false;
-    }
+      if (joined.error) error.textContent = problems[joined.error];
+      else showBoards();
+    });
   };
   show(
     el('h2', {}, 'Want a place on the leaderboard?'),
@@ -201,7 +249,47 @@ function showLeaderboard() {
       el('div', { className: 'row' }, input, el('button', { type: 'submit', ...main }, 'Add my name'))),
     error,
     el('div', { className: 'row' },
-      button('Just look, don’t record me', showBoards), button('Back', showMenu)),
+      button('Just look, don’t record me', showBoards), button('I have a recovery code', showRecover),
+      button('Back', showMenu)),
+  );
+  input.focus();
+}
+
+// The code that brings a player back after their browser forgot them, or on a new phone.
+function showRecoveryCode() {
+  const { ticket } = player();
+  const back = button('Back', showBoards, main);
+  show(
+    el('h2', {}, 'Your recovery code'),
+    el('p', {}, 'If your browser ever forgets you, this brings back your name, skins and streak. Keep it somewhere safe, like your notes.'),
+    el('p', { className: 'code long' }, ticket),
+    el('div', { className: 'row' }, copyButton('Copy code', ticket), back),
+    el('p', { className: 'quiet' }, 'Don’t share it. Anyone who has it can climb as you.'),
+  );
+}
+
+function showRecover() {
+  const input = textBox('recovery', 60);
+  const error = el('p', { className: 'miss', role: 'alert' });
+  const online = oneAtATime(error, 'The game couldn’t reach the leaderboard. Check your connection and try again.');
+  const recover = (event) => {
+    event.preventDefault();
+    const ticket = rules.parseTicket(input.value);
+    if (!ticket) { error.textContent = 'A recovery code is 32 letters and numbers. Copy the whole code.'; return; }
+    online(async () => {
+      const found = await syncPlayer(ticket);
+      if (!error.isConnected) return;
+      if (found) showBoards();
+      else error.textContent = 'No player has that code. Check that you copied all of it.';
+    });
+  };
+  show(
+    el('h2', {}, 'Welcome back'),
+    el('form', { onsubmit: recover },
+      el('label', { htmlFor: 'recovery' }, 'Paste your recovery code'),
+      el('div', { className: 'row' }, input, el('button', { type: 'submit', ...main }, 'Bring me back'))),
+    error,
+    button('Back', showLeaderboard),
   );
   input.focus();
 }
@@ -214,7 +302,8 @@ function showBoards() {
       : 'You’re just looking, so your climbs aren’t recorded.'),
     el('nav', { className: 'menu' },
       button('Daily', () => showBoard(rules.localDate()), { note: 'Today’s prompts, new every day', ...main }),
-      button('Endless', () => showBoard(null), { note: 'The highest climbs of all time', ...main })),
+      button('Endless', () => showBoard(null), { note: 'The highest climbs of all time', ...main }),
+      me ? button('Recovery code', showRecoveryCode, { note: 'Keep your name and skins safe' }) : ''),
     button('Back', showMenu),
   );
 }
@@ -228,16 +317,19 @@ async function showBoard(day) {
     list,
     button('Back', showBoards),
   );
-  // Today's climb is sent again here in case it was finished offline, or before the name
-  // was added. The database keeps only the first copy.
-  const daily = load('tok-alphabet-daily', null);
-  const finished = day && daily?.date === day && daily.run.done;
+  // Your climb is sent again here in case it was finished offline, or before the name was
+  // added. The database keeps your first daily climb, and your best endless one.
+  const daily = load('tok-alphabet-daily', null), best = load('tok-alphabet-best', 0);
+  let mine = null;
+  if (day && daily?.date === day && daily.run.done) mine = daily.run;
+  if (!day && best) mine = { mode: 'endless', height: best };
   try {
-    const board = me && finished
-      ? await sendScore(daily.run) : await db.boardTop(day, me?.ticket ?? null);
+    const board = me && mine ? await sendScore(mine) : await db.boardTop(day, me?.ticket ?? null);
     list.replaceChildren(...boardRows(rules.fillBoard(board, day), me?.name));
   } catch (problem) {
     console.warn(problem);
+    if (!list.isConnected) return; // the player moved on meanwhile
+    if (me && !player()) { showLeaderboard(); return; } // the name was removed, so pick a new one
     list.replaceChildren(el('p', { className: 'miss' }, 'The game couldn’t reach the leaderboard.'),
       button('Try again', () => showBoard(day), main));
   }
@@ -257,6 +349,7 @@ function boardRows({ top, me }, myName) {
 // Records a finished climb under the player's name and returns the board it is on.
 async function sendScore({ mode, date, height }) {
   const board = await db.boardSubmit(player().ticket, mode === 'daily' ? date : null, height);
+  if (board.error === 'unknown') forgetPlayer();
   if (board.error) throw new Error(`recording a score: ${board.error}`);
   return board;
 }
@@ -275,7 +368,8 @@ function scoreNote(finished) {
       note.textContent = `Recorded. ${me.name} is number ${me.rank} ${where}.`;
     } catch (problem) {
       console.warn(problem);
-      note.replaceChildren('Your climb couldn’t be recorded. ', button('Try again', send, { className: 'small' }));
+      if (player()) note.replaceChildren('Your climb couldn’t be recorded. ', button('Try again', send, { className: 'small' }));
+      else note.replaceChildren('Your name is no longer on the leaderboard. ', button('Choose a new one', showLeaderboard, { className: 'small' }));
     }
   };
   send();
@@ -283,6 +377,26 @@ function scoreNote(finished) {
 }
 
 // ---------- starting a climb ----------
+
+// Starts a climb once the rare answers are in. They are usually there long before a click.
+async function whenReady(start) {
+  const waiting = el('p', { role: 'status' }, 'Getting the last answers…');
+  let wanted = true;
+  const back = button('Back', () => { wanted = false; showMenu(); });
+  const slow = setTimeout(() => show(waiting, back), 100); // don't flash it when there's no wait
+  try {
+    await rareAnswers;
+    if (wanted) start();
+  } catch (problem) {
+    console.warn(problem);
+    rareAnswers = getRareAnswers();
+    rareAnswers.catch(() => {}); // pressing "Try again" shows any problem
+    if (wanted) show(el('p', { className: 'miss' }, 'Some answers couldn’t be downloaded. Check your connection.'),
+      el('div', { className: 'row' }, button('Try again', () => whenReady(start), main), back));
+  } finally {
+    clearTimeout(slow);
+  }
+}
 
 const startDaily = () =>
   startRun({ mode: 'daily', date: rules.localDate() }, rules.dailyPrompts(bank.prompts, rules.localDate()));
@@ -319,7 +433,8 @@ function reopen(saved) {
   if (saved.done) { showResults(saved); return; }
   const prompts = (saved.ids ?? []).map((id) => bank.prompts.find((p) => p.id === id));
   // If the game was updated and a prompt is gone, deal the day's prompts again.
-  startRun(saved, prompts.length && prompts.every(Boolean) ? prompts : rules.dailyPrompts(bank.prompts, saved.date));
+  whenReady(() => startRun(saved,
+    prompts.length && prompts.every(Boolean) ? prompts : rules.dailyPrompts(bank.prompts, saved.date)));
 }
 
 // Puts the climber and every branch back where a climb left them.
@@ -371,10 +486,9 @@ function updateHud() {
 // Shows a prompt with its clock, for every mode. `end` is the time the clock runs out.
 // Wrong guesses only show a popup: the player can keep trying until time runs out.
 // onAnswer gets the finished turn: a right answer, or a miss if the clock ran out.
+const counted = new Set(); // wrong guesses already sent, so one player counts only once
 function showPrompt({ prompt, lit, seconds, end, onAnswer, extra = null }) {
-  const input = el('input', {
-    id: 'answer', maxLength: 60, autocomplete: 'off', autocapitalize: 'off', spellcheck: false, enterKeyHint: 'go',
-  });
+  const input = textBox('answer', 60, { enterKeyHint: 'go' });
   const chunks = Array.from({ length: seconds }, () => el('i'));
   const timer = el('div', { className: 'timer', role: 'img', ariaLabel: `${seconds} second timer` }, ...chunks);
   const board = leafBoard(lit);
@@ -418,7 +532,9 @@ function showPrompt({ prompt, lit, seconds, end, onAnswer, extra = null }) {
     // Pressing Enter again on the same guess takes the spelling we just suggested.
     if (offer?.guess === guess) { offer.take(); return; }
     // The same miss 5 times gets researched: is the bank wrong, or is it a common misspelling?
-    db.recordWrong(prompt.id, rules.normalize(guess));
+    const miss = `${prompt.id} ${rules.normalize(guess)}`;
+    if (!counted.has(miss)) db.recordWrong(prompt.id, rules.normalize(guess));
+    counted.add(miss);
     const meant = rules.suggest(guess, prompt, bank.known);
     const isPart = !meant && rules.isPartOfAnswer(guess, prompt);
     if (meant || isPart) sound.almost();
@@ -565,35 +681,26 @@ function finishTurn(prompt, turn) {
 // duel stands. The screen is redrawn only when the duel reaches a new step.
 
 function showDuel() {
-  const input = el('input', { id: 'code', maxLength: 4, autocomplete: 'off', autocapitalize: 'characters', spellcheck: false });
+  const input = textBox('code', 4, { autocapitalize: 'characters' });
   const error = el('p', { className: 'miss', role: 'alert' });
   const problems = {
     missing: 'There’s no open room with that code. Check it with your friend, or create a new room.',
     full: 'That room already has two players. Create a new room instead.',
     busy: 'Every duel room is taken right now. Try again in a few minutes.',
   };
-  let waiting = false; // ignore double clicks while the database answers
-  const enter = async (request) => {
-    if (waiting) return;
-    waiting = true;
-    error.textContent = '';
-    try {
-      const room = await request();
-      if (!error.isConnected) return; // the player went back to the menu meanwhile
-      if (room.error) error.textContent = problems[room.error];
-      else enterRoom(room);
-    } catch (problem) {
-      console.warn(problem);
-      error.textContent = 'Duels need the internet, and the game couldn’t connect. Check your connection and try again.';
-    } finally {
-      waiting = false;
-    }
-  };
+  const online = oneAtATime(error, 'Duels need the internet, and the game couldn’t connect. Check your connection and try again.');
+  const enter = (request) => online(async () => {
+    const room = await request();
+    if (!error.isConnected) return; // the player went back to the menu meanwhile
+    if (room.error) error.textContent = problems[room.error];
+    else enterRoom(room);
+  });
+  const ticket = db.newTicket(); // the same one for every try, in case a reply gets lost
   const deal = () => rules.shuffle(bank.prompts, Math.random).slice(0, rules.ROUNDS).map((p) => p.id);
   const join = (event) => {
     event.preventDefault();
     const code = rules.parseRoomCode(input.value);
-    if (code) enter(() => db.duelJoin(code, wornSkin()));
+    if (code) enter(() => db.duelJoin(code, wornSkin(), ticket));
     else error.textContent = 'A room code is 4 letters with no vowels, like KQXT.';
   };
   show(
@@ -614,11 +721,11 @@ async function enterRoom(room) {
   // Kept until this tab closes, so a refresh brings you back to your duel.
   save('tok-duel', room, 'sessionStorage');
   show(el('p', {}, 'Opening the room…'));
-  // Both players must score with the same answer bank, so get the newest researched answers
-  // first. The duel can't start without us, because it waits until we ask how it stands.
+  // Both players must score with the same answer bank, so get the newest one first. The duel
+  // can't start without us, because it waits until we ask how it stands.
   while (duel === mine) {
     try {
-      await learnNewAnswers();
+      await getNewestBank();
       mine.failures = 0;
       break;
     } catch (problem) {
@@ -877,9 +984,10 @@ function recordRun(finished) {
   if (finished.mode === 'daily') {
     const before = climbs();
     save('tok-streak', rules.nextStreak(load('tok-streak', null), finished.date));
-    finished.unlocked = art.SKINS.find((skin) => skin.climbs > before && skin.climbs <= climbs())?.name;
+    finished.unlocked = SKINS.find((skin) => skin.climbs > before && skin.climbs <= climbs())?.name;
   }
   if (!player()) return;
+  syncQuietly();
   finished.sending = sendScore(finished);
   finished.sending.catch(() => {}); // the results screen (scoreNote) shows any problem
 }
@@ -913,7 +1021,7 @@ function showResults(finished) {
       `${streak?.count > 1 ? `${streak.count} days in a row. ` : ''}Seven new prompts arrive at midnight.`) : null,
     player() ? scoreNote(finished) : null,
     el('div', { className: 'row' },
-      mode === 'endless' ? button('Climb again', startEndless, main) : null,
+      mode === 'endless' ? button('Climb again', () => whenReady(startEndless), main) : null,
       copyButton('Copy result', rules.shareText(title, results, height) + link),
       button('Menu', showMenu)),
     el('ol', { className: 'results' }, ...results.map((turn) => el('li', {},
@@ -926,9 +1034,23 @@ function showResults(finished) {
 
 // ---------- start up ----------
 
+// prompts.json is enough to show the menu. extras.json holds the rare answers and is much
+// bigger, so it follows while the player reads.
+const download = (file, options) => db.getJson(file, options, 60);
+const getRareAnswers = async () => rules.addExtras(bank.prompts, await download('extras.json'));
+
 // Adds answers that research has confirmed to the bank. Throws if the internet is down.
 async function learnNewAnswers() {
   rules.learnAnswers(bank, await db.fetchLearned());
+}
+
+// Replaces the whole bank with the newest one, for duels. "no-cache" asks whether a file has
+// changed, and only downloads it again if it has.
+async function getNewestBank() {
+  const files = await Promise.all(['prompts.json', 'extras.json'].map((file) => download(file, { cache: 'no-cache' })));
+  bank = rules.loadPrompts(...files);
+  rareAnswers = Promise.resolve();
+  await learnNewAnswers();
 }
 
 // An iPhone slides its keyboard over the page without telling the layout, so the answer box
@@ -962,12 +1084,10 @@ labelSound();
 wornSkin();
 
 try {
-  // Both files download at the same time. extras.json holds the rare answers.
-  bank = rules.loadPrompts(...await Promise.all(['prompts.json', 'extras.json'].map(async (file) => {
-    const response = await fetch(file);
-    if (!response.ok) throw new Error(`${file}: ${response.status}`);
-    return response.json();
-  })));
+  bank = rules.loadPrompts(await download('prompts.json'));
+  rareAnswers = getRareAnswers();
+  rareAnswers.catch(() => {}); // starting a climb shows any problem (whenReady)
+  syncQuietly();
   // Refreshed in the middle of a duel? Go straight back in.
   const room = load('tok-duel', null, 'sessionStorage');
   if (room) enterRoom(room);

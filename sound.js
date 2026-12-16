@@ -55,7 +55,7 @@ function play(source, length, { volume, wait = 0, rise = 0.004, echoes = 0 }, st
 function ready() {
   if (muted) return false;
   if (!audio) setUp();
-  if (audio.state === 'suspended') audio.resume();
+  if (audio.state !== 'running') audio.resume(); // an iPhone also stops it for phone calls
   return true;
 }
 

@@ -317,6 +317,7 @@ form { position: relative; }
   .keyboard .popup { top: auto; bottom: calc(100% + 0.25rem); padding: 0.35rem 0.6rem; }
   .keyboard .popup small { display: none; }
 }
+.code.long { font-size: 1.5rem; letter-spacing: 0; overflow-wrap: anywhere; }
 .code { font-size: 2.25rem; letter-spacing: 0.08em; color: var(--sap); user-select: all; }
 
 @media (max-width: 600px) {
