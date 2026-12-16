@@ -15,7 +15,7 @@ export const isMuted = () => muted;
 export function toggleMute() {
   muted = !muted;
   try { localStorage.setItem('tok-muted', muted ? 'yes' : 'no'); } catch { /* not saved */ }
-  if (audio) master.gain.value = muted ? 0 : 1; // also cuts off a fanfare that is still playing
+  if (master) master.gain.value = muted ? 0 : 1; // also cuts off a fanfare that is still playing
   if (!muted) click();
 }
 
@@ -54,7 +54,10 @@ function play(source, length, { volume, wait = 0, rise = 0.004, echoes = 0 }, st
 // May we make noise? Also wakes the sound system up the first time.
 function ready() {
   if (muted) return false;
-  if (!audio) setUp();
+  if (!hiss) { // the last thing setUp makes
+    // Some browsers have no Web Audio. The game must go on without it, because every button clicks.
+    try { setUp(); } catch (problem) { console.warn(problem); muted = true; return false; }
+  }
   if (audio.state !== 'running') audio.resume(); // an iPhone also stops it for phone calls
   return true;
 }
@@ -158,10 +161,27 @@ function firework(wait) {
 // Two rising notes: not right yet, but nearly.
 export const almost = () => [440, 554].forEach((p, i) =>
   note(p, 0.16, { wave: 'triangle', volume: 0.26, wait: i * 0.1 }));
+
+// The keys of the keyboard flipping back, then a bright chord as the bonus lands (see #reset in style.css).
+export function reset() {
+  if (!ready()) return;
+  for (let i = 0; i < 10; i++) note(SCALE[i + 4], 0.1, { volume: 0.1, wait: 0.9 + i * 0.08, echoes: 0.3 });
+  chord([523, 659, 784, 1047, 1319], 1.4, 1.95);
+}
+
 // Wrong: two plain, low notes going down. As loud as a small climb, but with nothing added.
 export function miss() {
   note(196, 0.13, { volume: 0.17 });
   note(131, 0.24, { volume: 0.2, wait: 0.14 });
+}
+// The last slip: a whistle that drops for as long as the fall in art.js, then the thud.
+export function fall() {
+  miss();
+  note(1400, 1.3, { wave: 'triangle', volume: 0.14, wait: 0.5, slide: 160, rise: 0.1 });
+}
+export function thud() {
+  knock(0.45);
+  noise(0.35, { from: 500, to: 120, volume: 0.3 });
 }
 export const zone = () => [392, 523, 659, 784].forEach((p, i) =>
   note(p, 0.5, { wave: 'triangle', volume: 0.12, wait: 0.35 + i * 0.1, echoes: 0.4 }));

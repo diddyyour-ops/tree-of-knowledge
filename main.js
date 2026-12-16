@@ -30,10 +30,60 @@ const button = (label, action, { note, className = '' } = {}) =>
     label, note ? el('small', {}, note) : null);
 const main = { className: 'main' }; // the button most players want next
 
+// Where the keyboard reset plays (showReset). It is made here and not in index.html, because
+// right after an update a browser may still show its saved copy of the old page.
+document.body.append(el('div', { id: 'reset', ariaHidden: 'true' }));
+
+const calm = matchMedia('(prefers-reduced-motion: reduce)'); // some people get motion sick
+let gliding = null; // the box's change of size, while it lasts
+let nextGlide = 0;
+let settling = false; // true until the box starts to change size
+
+// A picture of what is in the box now, to fade out on top of the next screen. It is a copy, so
+// the real screen is gone at once and nothing in the game can mistake the old one for it.
+function leavingScreen() {
+  const old = el('div', { className: 'leaving', ariaHidden: 'true' });
+  for (const child of box.children) if (child.className !== 'leaving') old.append(child.cloneNode(true));
+  for (const node of old.querySelectorAll('[id]')) node.removeAttribute('id');
+  const pictures = box.querySelectorAll(':scope > :not(.leaving) canvas'); // copies of these start out empty
+  old.querySelectorAll('canvas').forEach((copy, i) => copy.getContext('2d').drawImage(pictures[i], 0, 0));
+  for (const popup of old.querySelectorAll('.popup')) popup.remove();
+  return old;
+}
+
+// Fades the old screen out and the new one in, while the box glides to its new size.
+function changeScreens(old, oldHeight, oldScroll) {
+  for (const child of box.children) {
+    child.animate([{ opacity: 0, transform: 'translateY(0.5rem)' }, { opacity: 1, transform: 'none' }],
+      { duration: 200, delay: 80, easing: 'ease-out', fill: 'backwards' });
+  }
+  box.append(old);
+  old.scrollTop = oldScroll;
+  old.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 120, fill: 'forwards' }).onfinish = () => old.remove();
+  // Just before the next picture is painted, because focusing an input needs the full size.
+  settling = true;
+  nextGlide = requestAnimationFrame(() => {
+    settling = false;
+    const height = box.offsetHeight;
+    if (height === oldHeight) return;
+    box.classList.toggle('gliding', box.scrollHeight <= box.clientHeight); // no scrollbar on the way
+    gliding = box.animate([{ height: `${oldHeight}px` }, { height: `${height}px` }], { duration: 240, easing: 'ease-out' });
+    gliding.onfinish = () => box.classList.remove('gliding');
+  });
+}
+
 // Replaces what is in the dialogue box.
 function show(...children) {
+  const old = calm.matches ? null : leavingScreen(), oldHeight = box.offsetHeight, oldScroll = box.scrollTop;
+  cancelAnimationFrame(nextGlide);
+  gliding?.cancel();
+  box.classList.remove('gliding');
+  $('reset').replaceChildren(); // never in the way of the next prompt
+  if ($('cheer').classList.contains('near')) $('cheer').className = ''; // nor is this one
+  box.classList.remove('fell');
   box.replaceChildren(...children.filter((child) => child !== null));
   box.scrollTop = 0;
+  if (old) changeScreens(old, oldHeight, oldScroll);
 }
 
 const metres = (n) => `${n.toLocaleString()} m`;
@@ -74,6 +124,12 @@ function oneAtATime(error, offline) {
   };
 }
 
+// Opens the phone's own share menu. Without one (laptops), the result is copied instead.
+function shareButton(text) {
+  if (!navigator.share || !matchMedia('(pointer: coarse)').matches) return copyButton('Copy result', text);
+  return button('Share result', () => navigator.share({ text }).catch(console.warn)); // also when they change their mind
+}
+
 // Copies text and says so on the button that was pressed.
 function copyButton(label, text) {
   const copy = button(label, async () => {
@@ -110,30 +166,49 @@ const countLetters = (n) => `${n} new ${n === 1 ? 'letter' : 'letters'}`;
 
 // ---------- menu ----------
 
+const climbToday = () => rules.todaysClimb(load('tok-alphabet-daily', null), rules.localDate());
+
+// The menu may be left open overnight, so draw it again for the new day when the player returns.
+let menu = null; // { nav, day } of the last menu drawn
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && menu?.nav.isConnected && menu.day !== rules.localDate()) showMenu();
+});
+
 function showMenu() {
   clearInterval(ticking);
   leaveDuel();
   run = null;
   art.resetScene();
+  art.standOn(() => (settling ? null : box.getBoundingClientRect().top - 4)); // 4: its white edge
   $('title').hidden = false;
   $('hud').hidden = true;
 
-  const daily = load('tok-alphabet-daily', null);
-  const today = daily?.date === rules.localDate();
+  const today = climbToday();
   const streak = load('tok-streak', null);
-  const days = streak?.date === rules.localDate() && streak.count > 1 ? `, ${streak.count} days in a row` : '';
+  const status = rules.streakStatus(streak, rules.localDate());
   let dailyNote = 'The same 7 prompts for everyone';
-  if (today) dailyNote = daily.run.done ? `Done today: ${metres(daily.run.height)}${days}` : 'Carry on where you left off';
+  if (status === 'yes') dailyNote = streak.count > 1 ? `Keep your ${streak.count}-day streak` : 'Climb again to start a streak';
+  if (status === 'forgiven' && streak.count > 1) dailyNote = `Last chance to save your ${streak.count}-day streak`;
+  if (today) {
+    const days = streak?.count > 1 ? `, ${streak.count}-day streak` : '';
+    dailyNote = today.done ? `Done today: ${metres(today.height)}${days}` : 'Carry on where you left off';
+  }
   const best = load('tok-alphabet-best', 0);
-  show(
-    el('p', {}, 'Every answer lights its letters on the tree, and only new letters lift you. Can you light all 26?'),
-    el('nav', { className: 'menu' },
-      button('Daily climb', () => (today ? reopen(daily.run) : whenReady(startDaily)), { note: dailyNote, ...main }),
+  menu = {
+    day: rules.localDate(),
+    nav: el('nav', { className: 'menu' },
+      // Looked up again when pressed, because midnight may have passed since the menu was drawn.
+      button('Daily climb', () => { const saved = climbToday(); if (saved) reopen(saved); else whenReady(startDaily); },
+        { note: dailyNote, ...main }),
       button('Live duel', showDuel, { note: 'Race a friend in real time' }),
       button('Endless climb', () => whenReady(startEndless), { note: best ? `Best: ${metres(best)}` : 'Three slips and it ends' }),
       button('Leaderboard', showLeaderboard, { note: player() ? `Climbing as ${player().name}` : 'See the top climbers' }),
-      button('Customize', showCustomize, { note: 'Choose your climber' }),
+      button('Customize', showCustomize, { note: 'Choose your climber and map' }),
       button('How to play', showHelp, { note: 'Learn it in a minute' })),
+  };
+  show(
+    el('p', {}, 'Every answer lights its letters on the tree, and only new letters lift you. Can you light all 26?'),
+    menu.nav,
   );
 }
 
@@ -146,29 +221,60 @@ function wornSkin() {
   return art.wearSkin(SKINS.find((skin) => skin.id === saved && skin.climbs <= climbs())?.id);
 }
 
-function showCustomize() {
-  const worn = wornSkin(), done = climbs();
-  const choices = SKINS.map((skin) => {
-    const locked = skin.climbs > done;
-    const choice = button(skin.name, () => {
-      save('tok-skin', skin.id);
-      art.wearSkin(skin.id);
+// The same for the map, which falls back to the tree.
+// shortcut: the map is only remembered in this browser (the climbs that unlock it are online), so
+// on a new device the player picks it again; save it in player_sync like the skin if that annoys.
+function chosenMap() {
+  const saved = load('tok-map', null);
+  return art.travelTo(art.MAPS.find((map) => map.id === saved && map.climbs <= climbs())?.id);
+}
+
+// A button with a picture for each skin or map. `current` is the id of the one in use.
+function choiceButtons(items, current, picture, choose) {
+  const done = climbs();
+  const choices = items.map((item) => {
+    const locked = item.climbs > done;
+    const choice = button(item.name, () => {
+      choose(item.id);
       for (const other of choices) other.ariaPressed = String(other === choice);
-    }, { note: locked ? `${done} of ${skin.climbs} daily climbs` : null });
+    }, { note: locked ? `${done} of ${item.climbs} daily ${item.climbs === 1 ? 'climb' : 'climbs'}` : null });
     choice.disabled = locked;
-    choice.prepend(art.skinPicture(skin));
-    choice.ariaPressed = String(skin.id === worn);
+    choice.prepend(picture(item));
+    choice.ariaPressed = String(item.id === current);
     return choice;
   });
+  return choices;
+}
+
+function wear(id) {
+  save('tok-skin', id);
+  art.wearSkin(id);
+  syncQuietly();
+}
+function goTo(id) {
+  save('tok-map', id);
+  art.travelTo(id);
+}
+
+function showCustomize() {
+  const skins = choiceButtons(SKINS, wornSkin(), art.skinPicture, wear);
+  const maps = choiceButtons(art.MAPS, chosenMap(), art.mapPicture, goTo);
   show(
     el('div', { className: 'top' }, el('h2', {}, 'Customize'), button('Back', showMenu, { className: 'main small' })),
-    el('p', {}, SKINS.some((skin) => skin.climbs > done)
-      ? 'Choose your climber. Finish daily climbs to unlock the rest.' : 'Choose your climber.'),
-    el('div', { className: 'skins' }, ...choices),
-    player() ? null : el('p', { className: 'quiet' },
-      'Your skins are saved only in this browser. An iPhone may clear them if you stay away for a week. Add a name on the Leaderboard and keep its recovery code, and you can always get them back.'),
+    el('p', {}, [...skins, ...maps].some((choice) => choice.disabled)
+      ? 'Choose your climber and your map. Finish daily climbs to unlock the rest.' : 'Choose your climber and your map.'),
+    el('div', { className: 'row' }, ...(player()
+      ? [button('My profile code', () => showProfileCode(showCustomize))]
+      : [button('Sign in with profile code', () => showSignIn(showCustomize)), button('Make a profile', showLeaderboard)])),
+    el('h3', {}, 'Climbers'),
+    el('div', { className: 'skins' }, ...skins),
+    el('h3', {}, 'Maps'),
+    el('div', { className: 'skins maps' }, ...maps),
+    el('p', { className: 'quiet' }, player()
+      ? `Signed in as ${player().name}. Your skins are saved to your profile. Keep your profile code, and you can sign in and get them back on any device.`
+      : 'Your skins are saved only in this browser, and an iPhone may clear them if you stay away for a week. Sign in, or make a profile, to keep them for good.'),
   );
-  choices.find((choice) => choice.ariaPressed === 'true').focus({ preventScroll: true });
+  skins.find((choice) => choice.ariaPressed === 'true').focus({ preventScroll: true });
 }
 
 function showHelp() {
@@ -179,7 +285,8 @@ function showHelp() {
     leafBoard('fox', 'fox'),
     leafKey(),
     el('p', {}, 'A lit letter won’t lift you again, so the next answer needs different ones. Easy letters go first. Then you’re hunting for a true answer that has a Z in it.'),
-    el('p', {}, `Light all 26 and the tree blooms: ${rules.FULL_TREE_BONUS} m extra, and a fresh set of leaves.`),
+    el('p', {}, `Light all 26 and the keyboard resets: ${metres(rules.FULL_TREE_BONUS)} extra, and every letter lifts you again.`),
+    el('p', {}, 'Finish a daily climb each day to build a streak and unlock new climbers and maps. Once a week, a missed day won’t break your streak.'),
     el('p', {}, 'Not sure how to spell it? Type what it sounds like and the tree will suggest the word. Wrong guess? Keep trying until the clock runs out. Your first right answer counts. No right answer in time is a miss, and in an endless climb an answer with no new letters is one too.'),
     el('p', { className: 'quiet' }, 'Sure a rejected answer was right? Wrong answers that keep coming up get researched, and the correct ones are added.'),
   );
@@ -189,21 +296,29 @@ function showHelp() {
 // ---------- leaderboards ----------
 
 // Your { name, ticket }, or null if you haven't joined. Without one, nothing about you is sent.
-// The ticket is the secret that proves the name is yours. Players see it as their recovery code.
+// The ticket is the secret that proves the name is yours. Players see it as their profile code.
 function player() {
   const saved = load('tok-player', null);
   return saved?.name ? saved : null; // only a ticket means the name isn't confirmed yet
 }
 const forgetPlayer = () => save('tok-player', null); // the name was removed from the database
 
-// Saves your daily climbs online, and brings back whatever is further there. Returns false if
-// no player has this ticket.
+// Saves your daily climbs and skin online, and brings back whatever is further there. Returns
+// false if no player has this ticket.
 async function syncPlayer(ticket) {
-  const online = await db.playerSync(ticket, { ...load('tok-streak', null), total: climbs() });
+  // The skin is only sent if you chose it since the last sync (`me.skin` is the one online). So
+  // signing in, or opening the game on your other device, never undoes your latest choice.
+  const me = player(), mine = load('tok-skin', null);
+  const online = await db.playerSync(ticket, { ...load('tok-streak', null), total: climbs() },
+    me && me.skin !== mine ? mine : null);
   if (online.error) return false;
-  save('tok-player', { name: online.name, ticket });
+  save('tok-player', { name: online.name, ticket, skin: online.skin });
+  // Unless you picked another one while this was on its way.
+  if (online.skin && load('tok-skin', null) === mine) save('tok-skin', online.skin);
   save('tok-streak', rules.furthestStreak(load('tok-streak', null), online));
   save('tok-alphabet-best', Math.max(load('tok-alphabet-best', 0), online.best));
+  wornSkin();
+  chosenMap();
   return true;
 }
 // The same, for when nobody is waiting for it.
@@ -249,47 +364,48 @@ function showLeaderboard() {
       el('div', { className: 'row' }, input, el('button', { type: 'submit', ...main }, 'Add my name'))),
     error,
     el('div', { className: 'row' },
-      button('Just look, don’t record me', showBoards), button('I have a recovery code', showRecover),
+      button('Just look, don’t record me', showBoards), button('I have a profile code', () => showSignIn(showLeaderboard)),
       button('Back', showMenu)),
   );
   input.focus();
 }
 
 // The code that brings a player back after their browser forgot them, or on a new phone.
-function showRecoveryCode() {
+// `goBack` is the screen to return to.
+function showProfileCode(goBack) {
   const { ticket } = player();
-  const back = button('Back', showBoards, main);
+  const back = button('Back', goBack, main);
   show(
-    el('h2', {}, 'Your recovery code'),
-    el('p', {}, 'If your browser ever forgets you, this brings back your name, skins and streak. Keep it somewhere safe, like your notes.'),
+    el('h2', {}, 'Your profile code'),
+    el('p', {}, 'Sign in with this on any device, or if your browser ever forgets you, to get back your name, skins and streak. Keep it somewhere safe, like your notes.'),
     el('p', { className: 'code long' }, ticket),
     el('div', { className: 'row' }, copyButton('Copy code', ticket), back),
     el('p', { className: 'quiet' }, 'Don’t share it. Anyone who has it can climb as you.'),
   );
 }
 
-function showRecover() {
-  const input = textBox('recovery', 60);
+function showSignIn(goBack) {
+  const input = textBox('profile', 60);
   const error = el('p', { className: 'miss', role: 'alert' });
-  const online = oneAtATime(error, 'The game couldn’t reach the leaderboard. Check your connection and try again.');
-  const recover = (event) => {
+  const online = oneAtATime(error, 'The game couldn’t reach your profile. Check your connection and try again.');
+  const signIn = (event) => {
     event.preventDefault();
     const ticket = rules.parseTicket(input.value);
-    if (!ticket) { error.textContent = 'A recovery code is 32 letters and numbers. Copy the whole code.'; return; }
+    if (!ticket) { error.textContent = 'A profile code is 32 letters and numbers. Copy the whole code.'; return; }
     online(async () => {
       const found = await syncPlayer(ticket);
       if (!error.isConnected) return;
-      if (found) showBoards();
+      if (found) goBack();
       else error.textContent = 'No player has that code. Check that you copied all of it.';
     });
   };
   show(
     el('h2', {}, 'Welcome back'),
-    el('form', { onsubmit: recover },
-      el('label', { htmlFor: 'recovery' }, 'Paste your recovery code'),
-      el('div', { className: 'row' }, input, el('button', { type: 'submit', ...main }, 'Bring me back'))),
+    el('form', { onsubmit: signIn },
+      el('label', { htmlFor: 'profile' }, 'Paste your profile code'),
+      el('div', { className: 'row' }, input, el('button', { type: 'submit', ...main }, 'Sign in'))),
     error,
-    button('Back', showLeaderboard),
+    button('Back', goBack),
   );
   input.focus();
 }
@@ -303,7 +419,7 @@ function showBoards() {
     el('nav', { className: 'menu' },
       button('Daily', () => showBoard(rules.localDate()), { note: 'Today’s prompts, new every day', ...main }),
       button('Endless', () => showBoard(null), { note: 'The highest climbs of all time', ...main }),
-      me ? button('Recovery code', showRecoveryCode, { note: 'Keep your name and skins safe' }) : ''),
+      me ? button('Profile code', () => showProfileCode(showBoards), { note: 'Keep your name and skins safe' }) : ''),
     button('Back', showMenu),
   );
 }
@@ -440,6 +556,7 @@ function reopen(saved) {
 // Puts the climber and every branch back where a climb left them.
 function replayClimb({ mode, results }) {
   art.resetScene({ isEndless: mode === 'endless', hasRival: mode === 'duel' });
+  art.standOn(null);
   let total = 0;
   for (const turn of results) {
     if (!turn.metres) continue;
@@ -465,7 +582,7 @@ function showHeight(target, animate = false) {
 
   const zone = rules.zoneIndex(target, endless);
   if (zone > rules.zoneIndex(from, endless)) {
-    const { name } = rules.ZONES[zone];
+    const name = art.zoneName(zone);
     $('zone').textContent = name[0].toUpperCase() + name.slice(1);
     $('zone').classList.remove('show');
     void $('zone').offsetWidth; // makes the browser restart the animation
@@ -497,30 +614,35 @@ function showPrompt({ prompt, lit, seconds, end, onAnswer, extra = null }) {
 
   // While you type, the leaves you would light start to flicker.
   let offer = null; // the spelling we suggested last, while it is on screen
-  const showPreview = () => {
+  const dark = [...rules.ALPHABET.toUpperCase()].filter((letter) => !lit.includes(letter.toLowerCase()));
+  const stillDark = dark.length > 3 ? 'Use letters that are still dark' : `Still dark: ${dark.join(', ')}`;
+  const previewOf = (text) => {
+    const fresh = rules.freshLetters(rules.normalize(text), lit);
+    [...board.children].forEach((leaf, i) => leaf.classList.toggle('maybe', fresh.includes(rules.ALPHABET[i])));
+    preview.textContent = text.trim()
+      ? `${countLetters(fresh.length)}, worth ${metres(rules.metresFor(fresh))} if it’s right`
+      : stillDark;
+  };
+  input.oninput = () => {
     popup.replaceChildren(); // typing again closes the popup
     offer = null;
-    const fresh = rules.freshLetters(rules.normalize(input.value), lit);
-    [...board.children].forEach((leaf, i) => leaf.classList.toggle('maybe', fresh.includes(rules.ALPHABET[i])));
-    preview.textContent = input.value.trim()
-      ? `${countLetters(fresh.length)}, worth ${metres(rules.metresFor(fresh))} if it’s right`
-      : 'Use letters that are still dark';
+    previewOf(input.value);
   };
-  input.oninput = showPreview;
   // A held-down Enter key repeats itself. Only real presses may count.
   input.onkeydown = (event) => { if (event.key === 'Enter' && event.repeat) event.preventDefault(); };
-  showPreview();
+  previewOf('');
 
   const submit = (event) => {
     event.preventDefault(); // stop the browser from reloading the page
     const guess = input.value.trim();
     if (!guess) return; // ignore an accidental empty Enter
     const turn = rules.scoreTurn(guess, prompt, bank.known, lit);
+    previewOf(''); // this guess is settled, so stop showing what it could be worth
     // "300" is a real film, but with no letters it can't light anything. Let the player go on.
     if (turn.answer && !rules.freshLetters(turn.answer, '')) {
       sound.almost();
       popup.replaceChildren(el('p', { className: 'popup near' },
-        `“${turn.answer}” is right, but it has no letters to light. Try another!`));
+        'Right, but it has no letters!'));
       input.select();
       return;
     }
@@ -548,9 +670,9 @@ function showPrompt({ prompt, lit, seconds, end, onAnswer, extra = null }) {
         el('p', {}, 'Did you mean ', el('strong', {}, meant), '?'),
         button('Yes, climb!', take, { note: 'or press Enter again' })));
     } else {
-      popup.replaceChildren(el('p', { className: isPart ? 'popup near' : 'popup' }, isPart
-        ? `“${guess}” is only part of an answer. Be more exact!`
-        : `“${guess}” isn’t accepted here. Guess again!`));
+      // Short enough for one line on the smallest phone, so it never covers the letters.
+      popup.replaceChildren(el('p', { className: isPart ? 'popup near' : 'popup' },
+        isPart ? 'That’s only part of it!' : 'Not accepted. Guess again!'));
     }
     input.select(); // typing replaces the guess, and the arrow keys let you fix it
   };
@@ -604,11 +726,12 @@ function turnHeadline(turn) {
   }
   return headline;
 }
-function turnDetail(turn) {
-  if (turn.full) return `“${turn.answer}” lit your last leaves. The whole tree blooms for ${rules.FULL_TREE_BONUS} m extra, and the leaves start over.`;
+// `last` is true when this slip ends an endless climb.
+function turnDetail(turn, last) {
+  if (turn.full) return `“${turn.answer}” lit your last letter. The keyboard resets for ${metres(rules.FULL_TREE_BONUS)} extra!`;
   if (turn.metres) return `“${turn.answer}” lit ${letters(turn.fresh)}.`;
   if (turn.answer) return `“${turn.answer}” is right, but you had already lit all its letters.`;
-  return 'No right answer before the clock ran out, so you stay where you are.';
+  return `No right answer before the clock ran out${last ? '' : ', so you stay where you are'}.`;
 }
 
 // Shouts the climb across the screen. Bigger climbs get bigger words.
@@ -616,11 +739,27 @@ const CHEERS = ['', 'Nice!', 'Great!', 'Brilliant!', 'Spectacular!', 'Legendary!
 function cheer(turn) {
   const { color } = rules.LEVELS[turn.level];
   const node = $('cheer');
-  node.replaceChildren(el('b', {}, `+${metres(turn.metres)}`), turn.full ? 'Full tree!' : CHEERS[turn.level]);
+  // Close to lighting them all? Then also show how close, unless the next prompt is already up.
+  const near = $('answer') ? '' : rules.milestone(turn);
+  node.replaceChildren(el('b', {}, `+${metres(turn.metres)}`), turn.full ? 'Keyboard reset!' : near || CHEERS[turn.level],
+    near ? el('div', {}, ...[...rules.ALPHABET].map((_, i) => el('i', { className: i < turn.lit.length ? 'on' : '' }))) : '');
   node.style.setProperty('--glow', color);
-  node.className = `level${turn.level}`;
+  node.className = `level${turn.level}${near ? ' near' : ''}`;
   void node.offsetWidth; // makes the browser restart the animation
   node.classList.add('show');
+}
+
+// All 26 letters lit: a keyboard drops in, its keys flip back to dark in a wave, and the bonus lands.
+function showReset() {
+  const keys = ['qwertyuiop', 'asdfghjkl', 'zxcvbnm'].map((row) => el('div', {}, ...[...row].map((letter, i) => {
+    const key = el('span', { className: `v${rules.letterValue(letter)}` }, letter.toUpperCase());
+    key.dataset.letter = letter.toUpperCase(); // also on the lit side, which style.css draws
+    key.style.setProperty('--at', i + (10 - row.length) / 2);
+    return key;
+  })));
+  $('reset').replaceChildren(el('div', { className: 'show' },
+    el('p', {}, 'Keyboard reset!'), ...keys, el('b', {}, `+${metres(rules.FULL_TREE_BONUS)}`)));
+  sound.reset();
 }
 
 // The climb itself, with its sounds. Used by every mode.
@@ -629,9 +768,14 @@ function playClimb(turn, height) {
     sound.launch(turn.level, turn.fresh.length);
     art.climbTo(height, turn.level, () => {
       sound.land(turn.level, /[jqxz]/.test(turn.fresh));
-      cheer(turn);
+      // A quick player may already be at the next prompt. Don't cover that one.
+      if (turn.full && !$('answer')) showReset();
+      else cheer(turn);
     });
     showHeight(height, true);
+  } else if (run?.mode === 'endless' && run.misses >= 3) {
+    sound.fall();
+    art.fall(sound.thud);
   } else {
     sound.miss();
     art.slip();
@@ -659,19 +803,24 @@ function finishTurn(prompt, turn) {
 
   const next = button(over ? 'See results' : 'Next prompt', () => {
     if (!over) { askPrompt(); return; }
-    sound.finish();
-    showResults(finished);
+    if (finished.unlocked?.length) showUnlocked(finished.unlocked, () => showResults(finished));
+    else { sound.finish(); showResults(finished); }
   }, main);
   const best = rules.bestAnswer(prompt, before);
   const bestMetres = rules.metresFor(rules.freshLetters(best, before));
+  const fell = over && run.mode === 'endless';
+  const board = leafBoard(turn.full ? rules.ALPHABET : turn.lit, turn.fresh);
+  // After a full tree, let all 26 shine for a moment, then show them going dark again.
+  if (turn.full && !over) setTimeout(() => board.replaceWith(leafBoard('')), 2500);
   show(
     turnHeadline(turn),
-    el('p', {}, turnDetail(turn)),
-    leafBoard(turn.full ? rules.ALPHABET : turn.lit, turn.fresh),
+    el('p', {}, turnDetail(turn, fell), fell ? ' That was your last slip, so down you go! Your height still counts.' : ''),
+    board,
     el('p', { className: 'quiet' }, bestMetres > rules.metresFor(turn.fresh)
       ? `The tree’s pick: “${best}” for ${metres(bestMetres)}.` : 'Nothing here could have climbed higher.'),
     next,
   );
+  box.classList.toggle('fell', fell); // on a phone the box waits until the fall is over (style.css)
   // A short wait, so holding Enter doesn't skip straight past this screen.
   setTimeout(() => next.focus({ preventScroll: true }), 500);
 }
@@ -978,13 +1127,43 @@ function showDuelResults() {
 
 // ---------- the end ----------
 
-// Counts a finished climb: the streak, any skin it unlocks, and the leaderboard if the player has a name.
+const REWARDS = [...SKINS, ...art.MAPS]; // what daily climbs unlock
+const isMap = (item) => art.MAPS.includes(item);
+const pictureOf = (item) => (isMap(item) ? art.mapPicture(item) : art.skinPicture(item));
+
+// Shows off what a climb unlocked, one at a time, and then goes on with `after`.
+function showUnlocked([item, ...rest], after) {
+  const next = () => (rest.length ? showUnlocked(rest, after) : after());
+  const use = button(isMap(item) ? 'Climb it now' : 'Wear it now', () => { (isMap(item) ? goTo : wear)(item.id); next(); }, main);
+  sound.land(3, true);
+  show(
+    el('h2', { role: 'status' }, isMap(item) ? 'New map unlocked!' : 'New climber unlocked!'),
+    el('div', { className: 'reveal' }, pictureOf(item)),
+    el('p', { className: 'prize' }, item.name),
+    el('div', { className: 'row' }, use, button('Maybe later', next)),
+  );
+  setTimeout(() => use.focus({ preventScroll: true }), 500);
+}
+
+// "2 more daily climbs until Crimson Saint", with a bar that fills up.
+function rewardNote() {
+  const done = climbs(), next = rules.nextReward(REWARDS, done);
+  if (!next) return null;
+  const names = next.items.map((item) => item.name).join(' and ');
+  return el('div', { className: 'reward' }, ...next.items.map(pictureOf),
+    el('div', {},
+      el('p', {}, `${next.left} more daily ${next.left === 1 ? 'climb' : 'climbs'} until ${names}`),
+      el('div', { className: 'timer', ariaHidden: 'true' },
+        ...Array.from({ length: next.at }, (_, i) => el('i', { className: i < done ? '' : 'gone' })))));
+}
+
+// Counts a finished climb: the streak, anything it unlocks, and the leaderboard if the player has a name.
 function recordRun(finished) {
   finished.record = run.record; // a new best?
   if (finished.mode === 'daily') {
     const before = climbs();
     save('tok-streak', rules.nextStreak(load('tok-streak', null), finished.date));
-    finished.unlocked = SKINS.find((skin) => skin.climbs > before && skin.climbs <= climbs())?.name;
+    finished.unlocked = REWARDS.filter((item) => item.climbs > before && item.climbs <= climbs());
   }
   if (!player()) return;
   syncQuietly();
@@ -996,7 +1175,7 @@ function recordRun(finished) {
 function zoneSummary(height, endless) {
   const index = rules.zoneIndex(height, endless);
   const next = endless && index === 4 ? null : rules.ZONES[index + 1];
-  return `You reached ${rules.ZONES[index].name}${next ? `, ${metres(next.from - height)} short of ${next.name}` : ''}.`;
+  return `You reached ${art.zoneName(index)}${next ? `, ${metres(next.from - height)} short of ${art.zoneName(index + 1)}` : ''}.`;
 }
 
 function showResults(finished) {
@@ -1014,16 +1193,16 @@ function showResults(finished) {
   const streak = load('tok-streak', null);
   show(
     el('h2', { role: 'status' }, `${finished.record ? 'New best' : 'You climbed'}${finished.record ? ':' : ''} ${metres(height)}`),
-    el('p', {}, `${zoneSummary(height, mode === 'endless')} You lit ${rules.lettersLit(results)}.`),
-    finished.unlocked ? el('p', { className: 'unlocked' }, `New climber unlocked: ${finished.unlocked}! Put it on in Customize.`) : null,
-    leafBoard(results.at(-1).lit),
-    mode === 'daily' ? el('p', { className: 'quiet' },
-      `${streak?.count > 1 ? `${streak.count} days in a row. ` : ''}Seven new prompts arrive at midnight.`) : null,
-    player() ? scoreNote(finished) : null,
+    el('p', {}, `${zoneSummary(height, mode === 'endless')} You finished with ${rules.lettersLit(results)}.`),
     el('div', { className: 'row' },
       mode === 'endless' ? button('Climb again', () => whenReady(startEndless), main) : null,
-      copyButton('Copy result', rules.shareText(title, results, height) + link),
+      shareButton(rules.shareText(title, results, height) + link),
       button('Menu', showMenu)),
+    mode === 'daily' ? rewardNote() : null,
+    leafBoard(results.at(-1).lit),
+    mode === 'daily' ? el('p', { className: 'quiet' },
+      `${streak?.count > 1 ? `${streak.count}-day streak. ` : ''}${streak?.forgiven === finished.date ? 'Your missed day is forgiven. ' : ''}Seven new prompts arrive at midnight.`) : null,
+    player() ? scoreNote(finished) : null,
     el('ol', { className: 'results' }, ...results.map((turn) => el('li', {},
       el('span', turn.metres ? { style: `color:${rules.LEVELS[turn.level].color}` } : { className: 'miss' },
         turn.answer ?? 'Miss'),
@@ -1069,6 +1248,7 @@ function makeRoomForKeyboard() {
   // Start from the question. If the box is too short to show the input as well, scroll to it.
   const input = document.activeElement;
   if (input.tagName !== 'INPUT') return;
+  gliding?.finish(); // measure the box at its real size
   box.scrollTop = 0;
   const hidden = input.getBoundingClientRect().bottom + 12 - box.getBoundingClientRect().bottom;
   if (hidden > 0) box.scrollTop = hidden;
@@ -1076,12 +1256,24 @@ function makeRoomForKeyboard() {
 seen?.addEventListener('resize', makeRoomForKeyboard);
 seen?.addEventListener('scroll', makeRoomForKeyboard); // the iPhone may also push the page up
 
-$('quit').onclick = showMenu;
+// Quitting takes two taps, because an endless climb or a duel can't be picked up again.
+let quitTimer = 0;
+function labelQuit(sure) {
+  clearTimeout(quitTimer);
+  $('quit').textContent = sure ? 'Sure?' : 'Quit';
+  if (sure) quitTimer = setTimeout(labelQuit, 3000, false);
+}
+$('quit').onclick = () => {
+  const sure = $('quit').textContent === 'Sure?';
+  labelQuit(!sure);
+  if (sure) showMenu();
+};
 
 const labelSound = () => { $('sound').textContent = sound.isMuted() ? 'Sound off' : 'Sound on'; };
 $('sound').onclick = () => { sound.toggleMute(); labelSound(); };
 labelSound();
 wornSkin();
+chosenMap();
 
 try {
   bank = rules.loadPrompts(await download('prompts.json'));

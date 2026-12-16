@@ -100,11 +100,30 @@ test('letters come from the matched spelling, so typos light nothing extra', () 
   assert.equal(R.scoreTurn('puma', p, known, '').fresh, 'puma'); // the name you used, not "cougar"
 });
 
+test('after all 26 letters, daily and endless climbs go on with every letter again', () => {
+  for (const order of [R.dailyPrompts(prompts, '2026-12-15'), R.endlessOrder(prompts, [], () => 0.3)]) {
+    let lit = '', height = 0;
+    const turns = order.slice(0, 7).map((prompt) => {
+      const turn = R.scoreTurn(R.bestAnswer(prompt, lit), prompt, known, lit);
+      lit = turn.lit;
+      height += turn.metres;
+      return { ...turn, height };
+    });
+    const at = turns.findIndex((turn) => turn.full);
+    assert.ok(at > 0 && at < 6);
+    assert.equal(turns[at].lit, '');
+    assert.ok(turns[at + 1].fresh.length > 5); // letters used before count again
+    assert.ok(turns[at + 1].height > turns[at].height); // and the same climb carries on
+  }
+});
+
 test('a full tree pays the bonus and starts over', () => {
   const lit = R.ALPHABET.replace('x', '');
   const turn = R.scoreTurn('fox', get('fast-animals'), known, lit);
   assert.deepEqual([turn.full, turn.metres, turn.lit], [true, 500 + R.FULL_TREE_BONUS, '']);
-  assert.equal(R.metresFor(R.ALPHABET) + R.FULL_TREE_BONUS, 6500);
+  // No daily climb can pass this: two resets, then a last answer with all 26 letters. If it
+  // changes, also change the limit in leaderboard_submit (supabase/leaderboard.sql).
+  assert.equal(2 * (R.metresFor(R.ALPHABET) + R.FULL_TREE_BONUS) + R.metresFor(R.ALPHABET), 20700);
   // Four rarities, and every letter belongs to one of them.
   assert.deepEqual([...new Set([...'ebfq'].map(R.letterValue))], [100, 200, 300, 500]);
 });
@@ -127,11 +146,36 @@ test('everyone gets the same daily prompts, even after new ones are added', () =
   assert.deepEqual(pick('2026-12-14'), pick('2026-12-14'));
   assert.notDeepEqual(pick('2026-12-14'), pick('2026-12-15'));
   assert.equal(new Set(pick('2026-12-14')).size, 7);
-  // A new prompt can take one place at most, and the other six stay.
+  // A new prompt at the end of the list changes one place at most, and the other six stay.
   for (let i = 0; i < 50; i++) {
-    const after = pick('2026-12-14', [{ id: `new ${i}` }, ...prompts]);
+    const after = pick('2026-12-14', [...prompts, { id: `new ${i}` }]);
     assert.ok(pick('2026-12-14').filter((id) => after.includes(id)).length >= 6);
   }
+});
+
+test('a daily prompt stays away for at least two weeks', () => {
+  const lastSeen = new Map();
+  for (let day = 0; day < 400; day++) {
+    const today = R.dailyPrompts(prompts, new Date(Date.UTC(2026, 11, 1 + day)).toISOString().slice(0, 10));
+    assert.equal(new Set(today).size, 7); // needs at least 147 prompts in the bank
+    for (const { id } of today) {
+      if (lastSeen.has(id)) assert.ok(day - lastSeen.get(id) > 14, id);
+      lastSeen.set(id, day);
+    }
+  }
+  assert.ok(lastSeen.size > 147); // and every group gets its turn
+});
+
+test('getting close to a full keyboard is announced once, at the right moment', () => {
+  const after = (count, fresh) => R.milestone({ full: false, fresh: 'x'.repeat(fresh), lit: R.ALPHABET.slice(0, count) });
+  assert.equal(after(12, 5), '');
+  assert.equal(after(13, 1), 'Halfway! 13 letters lit');
+  assert.equal(after(15, 2), '');
+  assert.equal(after(21, 9), '21 letters lit!'); // passed both marks: only the bigger one
+  assert.equal(after(23, 1), 'Only 3 letters left!');
+  assert.equal(after(25, 1), 'Only 1 letter left!');
+  assert.equal(after(25, 0), ''); // nothing new was lit
+  assert.equal(R.milestone({ full: true, fresh: 'x', lit: '' }), '');
 });
 
 test('room codes are tidied and junk is refused', () => {
@@ -223,7 +267,16 @@ test('zones, timer speed-up and streaks', () => {
   assert.equal(R.secondsFor('daily', 6), 25);
   assert.equal(R.nextStreak(null, '2026-12-14').count, 1);
   assert.equal(R.nextStreak({ count: 4, date: '2026-12-31' }, '2027-01-01').count, 5);
-  assert.equal(R.nextStreak({ count: 4, date: '2026-12-12' }, '2026-12-14').count, 1);
+  assert.equal(R.nextStreak({ count: 4, date: '2026-12-11' }, '2026-12-14').count, 1);
+  // One missed day is forgiven, but not again within 7 days.
+  let streak = R.nextStreak({ count: 4, date: '2026-12-12' }, '2026-12-14');
+  assert.deepEqual([streak.count, streak.forgiven], [5, '2026-12-14']);
+  assert.equal(R.streakStatus(streak, '2026-12-15'), 'yes');
+  assert.equal(R.nextStreak(streak, '2026-12-16').count, 1);
+  streak = { count: 9, date: '2026-12-19', forgiven: '2026-12-14' };
+  assert.equal(R.streakStatus(streak, '2026-12-21'), 'forgiven');
+  assert.equal(R.streakStatus({ ...streak, forgiven: '2026-12-15' }, '2026-12-21'), null);
+  assert.equal(R.streakStatus(null, '2026-12-21'), null);
   assert.equal(R.nextStreak({ count: 4, date: '2026-12-14' }, '2026-12-14').count, 4);
   // The total survives a missed day, starts from an old save's streak, and counts a day once.
   assert.equal(R.nextStreak(null, '2026-12-14').total, 1);
@@ -234,6 +287,15 @@ test('zones, timer speed-up and streaks', () => {
   assert.equal(R.nextStreak({ count: 10, total: 10, date: '2026-12-15' }, '2026-12-14').count, 10);
 });
 
+test('the next reward is the nearest locked one, and two can come together', () => {
+  const rewards = [{ id: 'a', climbs: 0 }, { id: 'b', climbs: 3 }, { id: 'c', climbs: 10 }, { id: 'd', climbs: 10 }];
+  const next = (done) => { const r = R.nextReward(rewards, done); return r && [r.items.map((i) => i.id).join(''), r.left, r.at]; };
+  assert.deepEqual(next(0), ['b', 3, 3]);
+  assert.deepEqual(next(3), ['cd', 7, 10]); // the one you just unlocked is not the next one
+  assert.deepEqual(next(9), ['cd', 1, 10]);
+  assert.equal(next(10), null);
+});
+
 test('progress saved online only replaces yours when it is further', () => {
   const mine = { count: 2, total: 6, date: '2026-12-14' };
   assert.equal(R.furthestStreak(mine, { climbs: 6, streak: 6, day: '2026-12-01' }), mine);
@@ -242,7 +304,7 @@ test('progress saved online only replaces yours when it is further', () => {
     { count: 3, total: 14, date: '2026-12-14' });
 });
 
-test('recovery codes may be pasted with dashes, spaces or capitals', () => {
+test('profile codes may be pasted with dashes, spaces or capitals', () => {
   const code = '0123456789abcdef0123456789abcdef';
   assert.equal(R.parseTicket(` ${code.toUpperCase()}\n`), code);
   assert.equal(R.parseTicket('01234567-89ab-cdef-0123-456789abcdef'), code);
@@ -258,7 +320,7 @@ test('rare answers count once they have been added', () => {
 });
 
 test('no file uses a regex that older iPhones cannot read', () => {
-  for (const file of ['main', 'rules', 'art', 'skins', 'pixels', 'sound', 'database']) {
+  for (const file of ['main', 'rules', 'art', 'mountain', 'city', 'skins', 'pixels', 'sound', 'database']) {
     const code = readFileSync(new URL(`./${file}.js`, import.meta.url), 'utf8').replace(/\/\/.*/g, '');
     assert.doesNotMatch(code, /\(\?<[=!]/, file);
   }
@@ -267,7 +329,8 @@ test('no file uses a regex that older iPhones cannot read', () => {
 test('shared results never contain the answers', () => {
   const results = [{ answer: 'okapi', level: 5, lit: 'aikop' }, { answer: null, lit: 'aikop' }];
   assert.equal(R.shareText('T', results, 1250), 'T\n1,250 m, 5 of 26 letters\n🌟⬛');
-  assert.equal(R.lettersLit([{ full: true, lit: '' }]), '1 full tree');
+  assert.equal(R.lettersLit([{ full: true, lit: '' }]), '1 keyboard reset');
+  assert.equal(R.lettersLit([{ full: true, lit: '' }, { full: true, lit: '' }, { lit: 'abc' }]), '2 keyboard resets and 3 of 26 letters');
 });
 
 test('small differences in writing, rare answers and describing words all count', () => {

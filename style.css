@@ -9,7 +9,9 @@
 }
 
 * { box-sizing: border-box; margin: 0; }
-[hidden] { display: none !important; }
+[hidden]:not(#title, #hud) { display: none !important; }
+#title, #hud { transition: opacity 0.25s, visibility 0.25s; } /* these fade instead */
+#title[hidden], #hud[hidden] { visibility: hidden; opacity: 0; pointer-events: none; }
 
 html { font-size: clamp(16px, 1.05vw, 28px); } /* bigger text on bigger screens */
 
@@ -31,6 +33,7 @@ body {
 
 /* Title */
 #title {
+  display: block; /* also while hidden, so it can fade */
   position: fixed;
   top: 5vh;
   left: 0;
@@ -56,7 +59,7 @@ body {
   text-shadow: 0 2px 0 #000, 2px 0 0 #000, -2px 0 0 #000, 0 -2px 0 #000;
 }
 #height { font-size: 2.75rem; line-height: 1; white-space: nowrap; }
-#quit { margin-left: auto; margin-right: 6.75rem; }
+#quit { position: fixed; top: 1.2rem; right: 8rem; } /* level with the sound button */
 #sound { position: fixed; top: 1.2rem; right: 1rem; z-index: 1; }
 
 /* New zone banner */
@@ -93,6 +96,15 @@ body {
 #cheer.level3, #cheer.level4, #cheer.level5 { font-size: clamp(2rem, 7vmin, 4rem); }
 #cheer.level4 b, #cheer.level5 b { font-size: clamp(4rem, 15vmin, 8.5rem); }
 #cheer.level4.show, #cheer.level5.show { animation: cheer 2.2s, rainbow 0.7s steps(7) 3; }
+/* Close to lighting all 26: smaller words that stay a little longer, over one block per letter. */
+#cheer.near { font-size: clamp(1.75rem, 6vmin, 3.25rem); }
+#cheer.near.show { animation: cheer 2.8s; }
+#cheer.near div { display: flex; justify-content: center; gap: 2px; margin-top: 0.5rem; }
+#cheer.near i { width: min(2.6vw, 1rem); height: min(4vw, 1.5rem); background: #17133a; box-shadow: inset 0 0 0 1px #6f7fe0; }
+#cheer.near i.on { background: var(--sap); box-shadow: none; }
+@media (max-height: 650px) { /* no room above the dialogue box, so pass in front of it */
+  #cheer.near { top: 20vh; z-index: 3; padding: 0.75rem 0; background: #0a0820f2; }
+}
 @keyframes cheer {
   0% { opacity: 0; transform: scale(0.3) rotate(-6deg); }
   14% { opacity: 1; transform: scale(1.25) rotate(3deg); }
@@ -100,6 +112,66 @@ body {
   32%, 75% { opacity: 1; transform: none; }
   100% { opacity: 0; transform: translateY(-40px); }
 }
+
+/* The keyboard reset. Everything in here runs once and takes 4 seconds in all. */
+#reset { position: fixed; inset: 0; z-index: 3; pointer-events: none; }
+#reset .show {
+  --key: min(8.6vw, 11vh, 4.5rem);
+  height: 100%;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: calc(var(--key) * 0.14);
+  background: radial-gradient(circle, #0a0820f2 35%, #0a0820b0 75%, #0a082060);
+  opacity: 0;
+  animation: reset 4s;
+}
+@keyframes reset { 6%, 88% { opacity: 1; } 100% { opacity: 0; } }
+#reset p, #reset b {
+  font: 600 calc(var(--key) * 1.05)/1.1 "Pixelify Sans", ui-monospace, monospace;
+  text-shadow: 0 4px #0a0820, 0 0 24px var(--sap);
+  animation: slam 0.5s 0.15s backwards;
+}
+#reset b {
+  font: 400 calc(var(--key) * 2)/1 "Jersey 10", ui-monospace, monospace;
+  color: #fff1a8;
+  text-shadow: 0 5px #7a4a10, 0 0 30px #ffb84d;
+  animation: slam 0.5s 1.9s backwards, rainbow 0.7s 2.4s steps(7) 2;
+}
+@keyframes slam {
+  0% { opacity: 0; transform: scale(3); }
+  60% { opacity: 1; transform: scale(0.9); }
+  100% { transform: none; }
+}
+#reset .show > div { display: flex; gap: calc(var(--key) * 0.12); animation: drop 0.45s 0.25s backwards; }
+@keyframes drop { 0% { opacity: 0; transform: translateY(-40vh); } 70% { transform: translateY(8px); } }
+/* Each key has its dark side on the page and its lit side on top. The lit side flips away, in a
+   wave from left to right. --at is how far along the keyboard the key is. */
+#reset span {
+  position: relative;
+  width: var(--key);
+  text-align: center;
+  font-size: calc(var(--key) * 0.75);
+  line-height: var(--key);
+  background: #17133a;
+  box-shadow: inset 0 0 0 2px #35277a;
+  animation: press 0.4s calc(0.9s + var(--at) * 80ms) backwards;
+}
+@keyframes press { 40% { transform: translateY(-35%); } }
+#reset span::after {
+  content: attr(data-letter);
+  position: absolute;
+  inset: 0;
+  color: #04122a;
+  background: var(--lit, var(--sap));
+  box-shadow: inset 0 -4px 0 #0004, 0 0 14px var(--lit, var(--sap));
+  animation: flip 0.35s calc(0.9s + var(--at) * 80ms) forwards;
+}
+#reset .v300 { --lit: #ffd75e; }
+#reset .v500 { --lit: #f08bff; }
+#reset .v500::after { background: var(--rainbow); }
+@keyframes flip { 40% { background-color: #fff; } 100% { transform: scaleY(0); } }
+
 @keyframes rainbow {
   0% { color: #ff5c78; } 17% { color: #ffb84d; } 33% { color: #fff1a8; } 50% { color: #7dff9a; }
   67% { color: #5ff0ff; } 83% { color: #dcc4ff; } 100% { color: #f08bff; }
@@ -125,7 +197,18 @@ body {
     calc(var(--edge) * -1) 0 0 var(--paper),
     var(--edge) 0 0 var(--paper);
 }
-#box > * + * { margin-top: 0.75rem; }
+#box > * + *, .leaving > * + * { margin-top: 0.75rem; }
+#box.gliding { overflow: hidden; }
+#box > .leaving { /* the last screen, fading out over the new one (show in main.js) */
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  margin: 0;
+  padding: inherit;
+  overflow: hidden;
+  pointer-events: none;
+}
+.leaving * { animation: none !important; } /* or they would all start over */
 #box h2 { font-size: 2.125rem; font-weight: 400; line-height: 1; text-wrap: balance; }
 /* A heading with a button in the right corner. It stays in view while the text scrolls. */
 .top {
@@ -167,7 +250,7 @@ button.main { --face: #17799f; --light: #7ff6ff; --dark: #0b3f5c; }
 button:hover { filter: brightness(1.25); }
 button:active { transform: translateY(var(--edge)); }
 button:focus-visible { outline: 3px solid var(--paper); outline-offset: 3px; }
-button.small { padding: 0.3rem 0.7rem; font-size: 1.25rem; }
+button.small { min-height: 44px; padding: 0.3rem 0.7rem; font-size: 1.25rem; } /* 44px: easy to tap */
 
 .menu { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
 button small { display: block; font-size: 1.25rem; color: #d5dbff; }
@@ -181,7 +264,34 @@ button small { display: block; font-size: 1.25rem; color: #d5dbff; }
 .skins canvas { display: block; width: 100%; max-width: 144px; margin: 0 auto 0.4rem; image-rendering: pixelated; }
 .skins button:disabled { --face: #17133a; --light: #35277a; --dark: #0e0a30; cursor: not-allowed; filter: none; transform: none; }
 .skins button:disabled canvas { filter: grayscale(1) brightness(0.45); }
-.unlocked { color: #ffd75e; }
+#box h3 { font-size: 1.625rem; font-weight: 400; line-height: 1; color: var(--sap); }
+.maps { grid-template-columns: repeat(auto-fill, minmax(7rem, 1fr)); }
+.maps canvas { max-width: none; }
+
+/* The next thing daily climbs unlock, on the results screen */
+.reward { display: flex; align-items: center; gap: 0.75rem; padding: 0.5rem 0.75rem; background: #100e2b; }
+.reward canvas { height: 3.5rem; image-rendering: pixelated; }
+.reward > div { flex: 1; min-width: 0; }
+.reward .timer { margin-top: 0.4rem; }
+
+/* Something new is unlocked: a dark shape in turning beams of light, which then shows its colors. */
+.reveal { position: relative; display: grid; place-items: center; height: min(12rem, 30vh - 3rem); overflow: hidden; background: #100e2b; }
+.reveal::before {
+  content: "";
+  position: absolute;
+  inset: -100%;
+  background: repeating-conic-gradient(#ffd75e40 0 10deg, transparent 0 30deg);
+  animation: beams 14s linear infinite;
+}
+.reveal canvas { position: relative; height: 88%; image-rendering: pixelated; animation: reveal 1.1s backwards; }
+@keyframes beams { to { transform: rotate(1turn); } }
+@keyframes reveal {
+  0% { filter: brightness(0); transform: scale(0.4); }
+  45% { filter: brightness(0); transform: scale(1); }
+  60% { filter: brightness(4); transform: scale(1.15); }
+  100% { filter: none; transform: none; }
+}
+.prize { color: #ffd75e; font: 600 2rem/1 "Pixelify Sans", ui-monospace, monospace; }
 
 /* Answer entry */
 label { display: block; }
@@ -203,11 +313,11 @@ input:focus { outline: none; border-color: var(--sap); }
 form { position: relative; }
 .popup {
   position: absolute;
-  top: calc(100% + 0.5rem);
+  top: calc(100% + 0.25rem);
   left: 0;
   right: 0;
   z-index: 1;
-  padding: 0.6rem 0.9rem;
+  padding: 0.35rem 0.9rem; /* only as tall as the line it covers, so the letters stay in view */
   background: #7d1636;
   box-shadow: inset 0 0 0 var(--edge) var(--scarf), 0 var(--edge) 0 #0e0a30;
   overflow-wrap: anywhere;
@@ -216,7 +326,7 @@ form { position: relative; }
 }
 .popup.near { color: #1d1500; background: #ffd75e; box-shadow: inset 0 0 0 var(--edge) #c98a1e, 0 var(--edge) 0 #0e0a30; }
 /* "Did you mean ...?" stays until you take it or type again, because it has a button. */
-.popup.offer { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; animation: none; pointer-events: auto; }
+.popup.offer { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; padding-block: 0.6rem; animation: none; pointer-events: auto; }
 .popup.offer p { flex: 1 1 9rem; margin: 0; }
 @keyframes popup {
   0%, 8%, 16% { transform: translateX(-6px); }
@@ -292,7 +402,12 @@ form { position: relative; }
 .r1 { color: #ffd75e; } .r2 { color: #dfe6ff; } .r3 { color: #ffa066; }
 
 /* Results. The box stays low so the climber can be seen above it. */
-#box:has(.results) { max-height: 42dvh; }
+#box:has(> .results) { max-height: 42dvh; }
+@media (max-width: 600px) { #box:has(> .results) { max-height: 50dvh; } } /* climbers stand higher on a phone */
+@media (max-height: 450px) { /* sideways: room for the buttons, and for the climber under the title */
+  #box:has(> .results) { max-height: 62dvh; }
+  #title br { display: none; }
+}
 .results { list-style: none; padding: 0; }
 .results li {
   display: grid;
@@ -314,7 +429,10 @@ form { position: relative; }
   .keyboard #box { --pad: 0.35rem; }
   .keyboard #box > * + * { margin-top: 0.35rem; }
   .keyboard #box h2 { font-size: 1.5rem; }
-  .keyboard .popup { top: auto; bottom: calc(100% + 0.25rem); padding: 0.35rem 0.6rem; }
+  .keyboard .popup { top: 0.25rem; left: auto; right: 6.5rem; padding: 0.35rem 0.6rem; } /* in the empty end of the input */
+  /* The suggestion has a button, so it takes the whole answer row. The question and clock stay in view. */
+  .keyboard .popup.offer { top: -0.1rem; left: 0; right: 0; flex-wrap: nowrap; padding-block: 0.2rem; font-size: 1.25rem; line-height: 1; }
+  .keyboard .popup.offer button { flex: none; min-height: 44px; }
   .keyboard .popup small { display: none; }
 }
 .code.long { font-size: 1.5rem; letter-spacing: 0; overflow-wrap: anywhere; }
@@ -328,6 +446,7 @@ form { position: relative; }
   #height { font-size: 2.25rem; }
   #progress { grid-row: 2; }
   #sound { right: 0.5rem; }
+  #quit { right: 7.5rem; }
   .menu { gap: 0.6rem; }
   .menu button { font-size: 1.625rem; padding: 0.55rem 0.4rem; }
   button small { font-size: 1.125rem; }
@@ -335,8 +454,22 @@ form { position: relative; }
   .leaf { line-height: 1.5rem; font-size: 1.375rem; }
 }
 
+/* A narrow upright phone has no room for the title beside the sound button, so it goes below. */
+@media (max-width: 600px) and (min-height: 451px) { #title { top: 4.5rem; } }
+
+/* On a phone the box would cover the climber's last fall (art.js), so it waits until they are down. */
+@media (prefers-reduced-motion: no-preference) and (max-width: 600px), (prefers-reduced-motion: no-preference) and (max-height: 650px) {
+  #box.fell { animation: after-fall 0.3s 2.4s backwards; }
+}
+@keyframes after-fall { from { opacity: 0; } }
+
 @media (prefers-reduced-motion: reduce) {
+  #title, #hud { transition: none; }
+  .reveal::before, .reveal canvas { animation: none; }
   .leaf.fresh, .v500, .leaf.lit.v500, .leaf.lit.v500.fresh { animation: none; }
   #cheer.show { animation: zone 1.7s steps(4) !important; }
+  #reset .show { animation-timing-function: steps(4); }
+  #reset .show * { animation: none; }
+  #reset span::after { content: none; }
   .popup { animation-timing-function: step-end; transform: none !important; }
 }

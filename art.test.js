@@ -25,6 +25,7 @@ globalThis.requestAnimationFrame = (frame) => { nextFrame = frame; };
 
 const art = await import('./art.js');
 const { SKINS } = await import('./skins.js');
+const { ZONES } = await import('./rules.js');
 
 let clock = 0;
 const play = (seconds) => { for (let i = 0; i < seconds * 30; i++) nextFrame(clock += 1000 / 30); };
@@ -54,6 +55,70 @@ test('a quick player finishes the last jump at once, and endless trees keep grow
   assert.equal(landed, 29);
   play(3);
   assert.equal(landed, 30);
+});
+
+test('every skin falls to the ground once after the last slip, from any height', () => {
+  for (const { id } of SKINS) {
+    art.wearSkin(id);
+    for (const height of [0, 3000, 100000]) {
+      art.resetScene({ isEndless: true });
+      let falls = 0;
+      if (height) art.climbTo(height, 0); // still in the air when the fall starts
+      art.fall(() => falls++);
+      play(1.5);
+      assert.equal(falls, 0, `${id} hit the ground too early`);
+      play(2);
+      assert.equal(falls, 1, `${id} from ${height}`);
+    }
+  }
+  art.resetScene({ isEndless: true }); // "Climb again" in the middle of a fall
+  art.fall(() => assert.fail('an old fall went on in a new climb'));
+  play(1);
+  art.resetScene({ isEndless: true });
+  play(2);
+});
+
+test('every map can be climbed to the top, fallen down and swapped in the middle of a climb', () => {
+  for (const { id, zones } of art.MAPS) {
+    assert.equal(zones.length, ZONES.length, id);
+    assert.ok(art.mapPicture(art.MAPS.find((map) => map.id === id)));
+    for (const isEndless of [false, true]) {
+      art.travelTo(id);
+      art.resetScene({ isEndless, hasRival: !isEndless });
+      for (let height = 400; height <= 7000; height += 600) { // ledges, roofs and the summit
+        art.climbTo(height, 2);
+        if (!isEndless) art.setRival(height);
+        play(1.5);
+      }
+      if (isEndless) art.fall();
+      art.travelTo(id === 'tree' ? 'mountain' : 'tree');
+      play(2.5);
+    }
+  }
+  assert.equal(art.travelTo('no-such-map'), 'tree');
+});
+
+test('without Web Audio the game stays silent instead of crashing', async () => {
+  const sound = await import('./sound.js'); // Node has no Web Audio either
+  assert.equal(typeof AudioContext, 'undefined');
+  sound.click();
+  assert.equal(sound.isMuted(), true);
+  sound.toggleMute(); // "Sound on" can't work, so it goes back to off
+  assert.equal(sound.isMuted(), true);
+  sound.land(5, true);
+});
+
+test('on the menu the climber stands where the page says, also while the box changes size', () => {
+  let top = 250;
+  art.resetScene();
+  art.standOn(() => top);
+  for (const { id } of art.MAPS) { art.travelTo(id); play(0.5); }
+  top = null;
+  play(0.5);
+  top = -80; // pushed off the screen by a keyboard
+  play(0.5);
+  art.standOn(null);
+  play(0.5);
 });
 
 test('an unknown skin becomes the red scarf, and harder skins come later', () => {

@@ -10,6 +10,8 @@ const SPRITE_COLORS = {
   k: '#0b0a1e', c: '#8a5a3c', C: '#d19a5c', g: '#7ff6ff', s: '#f2b98f', S: '#c98060',
   r: '#ff3b5c', R: '#b01b44', b: '#3a4fb0', B: '#6f90f5', p: '#2a2350', o: '#7a4a30', y: '#dfe8ff',
 };
+const EMERALD = { ...SPRITE_COLORS, r: '#3dff9a', R: '#0f9a5c', b: '#1c6b5a', B: '#4fc7a0', c: '#2b3a5c', C: '#5f7fb8' };
+const GOLDEN = { ...SPRITE_COLORS, r: '#ffd75e', R: '#c98a1e', b: '#7a2440', B: '#c9506a', c: '#e8e2f5', C: '#ffffff' };
 const GHOST_COLORS = { // a friend's climber wears violet
   ...SPRITE_COLORS, r: '#cf7bff', R: '#6527b0', b: '#6a3fb0', B: '#a77bff', c: '#6527b0', C: '#cf7bff',
 };
@@ -55,7 +57,7 @@ const LEAP = [
   '..........kkk.',
 ];
 
-// The four climbers you unlock. Only the left half of each is drawn here: `mirror` makes the
+// The climbers with a look of their own. Only the left half of each is drawn here: `mirror` makes the
 // right half, and `leapOf` raises an arm and spreads the legs for the jump.
 // The longer a skin takes to unlock, the more detailed it is, and the more goes on around
 // it. Keep to that order when adding one.
@@ -168,6 +170,66 @@ const ARMOUR = [
   '....kkkkk.',
 ];
 
+const ANDROID = [
+  '......kkkkk',
+  '.....kBCWWC',
+  '....kBCWWWB',
+  '...kkBBWWWb',
+  '..kpkBkWWWB',
+  '..kCkbkkkWW',
+  '..kpkbkEEkk',
+  '...kkbkkEEk',
+  '....kbWkkkk',
+  '....kBWWWww',
+  '.....kWwkpp',
+  '.....kkbvvv',
+  '.kkkkkkkddd',
+  'kWWWWBkBBCd',
+  'kWWwwBkWWkk',
+  'kCBBBbkWkgg',
+  'kkpppkkBkgE',
+  '.kWwvkkBkgE',
+  '.kWwvkkbkgg',
+  'kWWwvk.kwkk',
+  'kCBBbk.kwwp',
+  'kWwwvk.kdbp',
+  '.kEEk.kBBbd',
+  '..kk..kWWwk',
+  '.....kWWwvk',
+  '.....kCpBbk',
+  '.....kWWwvk',
+  '....kWWWwvk',
+  '....kCBBbdk',
+  '....kkkkkkk',
+];
+// Down on one knee with a fist on the ground, for take-off and landing. Not the same on both sides.
+const ANDROID_KNEEL = [
+  '.........kkkkkkkkkk.........',
+  '........kBCWWCBwwBbk........',
+  '.......kBCWWWBbwwwBbk.......',
+  '......kkBBWWWbbwwwbbkk......',
+  '.....kpkBkWWWBbwwwkbkpk.....',
+  '.....kCkbkkkWWwwkkkbkBk.....',
+  '.....kpkbkEEkkkkEEkbkpk.....',
+  '......kkbkkEEkkEEkkbkk......',
+  '.......kbWkkkkkkkkwbk.......',
+  '.......kBWWWwwvvwwwbk.......',
+  '........kWwkppppkvwk........',
+  '...kkkkkkbvwwwvvvvbkkkkkk...',
+  '..kWWWwkWWCBkkkkBbwwkwwvvk..',
+  '.kWWWwwkWWwkggggkvwwkvwwwvk.',
+  '.kCBBBbkWwkgEEEEgkvwkbbBBBk.',
+  '.kkpppkkBbkgEEEEgkbBkkpppkk.',
+  '..kWwvkkkwbkggggkbvkk.kwwvk.',
+  '..kWwvkkWWwkkkkkkwwvkkkWwvk.',
+  '..kCBbkWWWwBpkkpbwwwvk.kCEk.',
+  '..kWwvkWWwvkk..kkWWwwvk.kk..',
+  '..kWwkkCpBbk....kkCpBbbk....',
+  '..kEEEkWWwvkkkk..kWWwvvk....',
+  '..kkkkkCBBbbddk..kCBBbbdk...',
+  '......kkkkkkkkk..kkkkkkkk...',
+];
+
 // `darker` swaps colors on the right half, as if light falls from the left: 'BA' turns B into A.
 const mirror = (half, darker) => half.map((row) => row + [...row].reverse()
   .map((c) => darker.split(' ').find((swap) => swap[0] === c)?.[1] ?? c).join(''));
@@ -220,7 +282,7 @@ export function drawClimber(ctx, { stand, leap, colors, trail, strands = 1, effe
       if (letter === 'E') glow(ctx, px + 0.5, py + 0.5, 3.5, light, strength);
       // Energy runs down the seams, a few rows at a time.
       if (pulse && letter === 'p' && (r - Math.floor(time / 60) % 22 + 22) % 22 < 4) {
-        ctx.fillStyle = '#f0ccff';
+        ctx.fillStyle = pulse;
         ctx.fillRect(px, py, 1, 1);
       }
     }));
@@ -228,8 +290,6 @@ export function drawClimber(ctx, { stand, leap, colors, trail, strands = 1, effe
   effect?.(ctx, x, y, time, flip, lift, true);
 }
 
-// Paints the branch that grows out of the trunk to catch the climber. Its top is level
-// where the feet go, and the moss there glows in the climb's color.
 // ---------- what surrounds the unlocked skins ----------
 // Each is drawn twice, behind the climber and then in front (`front`). `y` is where the feet are.
 
@@ -323,6 +383,56 @@ function drawVoid(ctx, x, y, time, flip, lift, front) {
     const size = part < 20 ? 2 : 1;
     ctx.fillRect(Math.round(x + Math.cos(angle) * 18), Math.round(middle + Math.sin(angle) * 18), size, size);
   }
+}
+
+// Nova Android: a head-up display turns behind the suit, two drones circle it, and one of them
+// keeps scanning the armour from top to bottom.
+const RINGS = [[25, 4200, 36, 0.3, '#2f8cff'], [21, 1700, 5, 0.6, '#7fdcff'], [17, -1100, 3, 0.72, '#2f8cff']]; // radius, speed, parts, how full each is, color
+function drawNova(ctx, x, y, time, flip, lift, front) {
+  const middle = y - 15;
+  for (let i = 0; i < 2; i++) {
+    const angle = time / 800 + i * Math.PI;
+    if (Math.sin(angle) > 0 !== front) continue;
+    const px = Math.round(x + Math.cos(angle) * 21), py = Math.round(y - 23 + Math.sin(angle) * 6 + Math.sin(time / 300 + i) * 2);
+    glow(ctx, px, py, 7, '#2f8cff', 0.7);
+    ctx.fillStyle = '#060d22';
+    ctx.fillRect(px - 3, py - 1, 7, 3);
+    ctx.fillStyle = '#f4f9ff';
+    ctx.fillRect(px - 2, py - 1, 5, 2);
+    ctx.fillStyle = Math.floor(time / 200 + i) % 3 ? '#7fdcff' : '#ffffff';
+    ctx.fillRect(px, py, 1, 2);
+    ctx.fillRect(px - 4 + Math.floor(time / 40) % 2, py - 2, 3, 1); // the rotors
+    ctx.fillRect(px + 2 + Math.floor(time / 40) % 2, py - 2, 3, 1);
+  }
+  if (!front) {
+    glow(ctx, x, middle, 28, '#1238a8', 0.6 + Math.sin(time / 420) * 0.15); // dark, or the white suit gets lost in it
+    for (const [radius, speed, parts, full, color] of RINGS) {
+      const dots = Math.ceil(radius * 6.3);
+      for (let i = 0; i < dots; i++) {
+        const place = (i / dots * parts) % 1;
+        if (place > full) continue;
+        const angle = (i / dots) * Math.PI * 2 + time / speed;
+        ctx.fillStyle = place > full - 0.08 ? '#ffffff' : color;
+        ctx.fillRect(Math.round(x + Math.cos(angle) * radius), Math.round(middle + Math.sin(angle) * radius), 1, 1);
+      }
+    }
+    return;
+  }
+  const scan = (time / 1700) % 1.6; // a line of light sweeps down, then rests
+  if (scan < 1) {
+    ctx.globalAlpha = 0.75;
+    ctx.fillStyle = '#7fdcff';
+    ctx.fillRect(x - 13, Math.round(y - 30 + scan * 30), 26, 1);
+    ctx.globalAlpha = 0.25;
+    ctx.fillRect(x - 13, Math.round(y - 33 + scan * 30), 26, 3);
+    ctx.globalAlpha = 1;
+  }
+  for (let i = 0; i < 14; i++) { // bits of data float up
+    const t = cycle(time, 2100, i);
+    ctx.fillStyle = t < 0.4 ? '#ffffff' : i % 2 ? '#7fdcff' : '#2f8cff';
+    ctx.fillRect(Math.round(x + (hash(i, 95) - 0.5) * 44), Math.round(y - t * 36), i % 4 ? 1 : 2, t < 0.6 ? 2 : 1);
+  }
+  if (!lift) for (const side of [-6, 6]) glow(ctx, x + side, y, 8, '#4fc3ff', 0.6 + Math.sin(time / 90 + side) * 0.15); // the boots
 }
 
 // ---------- how each unlocked skin jumps and lands ----------
@@ -780,14 +890,270 @@ function cracks(ctx, x, y) {
   drawSprite(ctx, CRACKS, x, y + CRACKS.length - 1, { p: '#d48bff', k: '#1a0833' }, false);
 }
 
+// Nova Android: he kneels while energy pours into the reactor, then it goes off like a bomb. He
+// rides the blast up on two jets and wings of light, past the branch, and then cuts the engines
+// and slams down on it fist first. art.js moves him that way, for skins with `thuds`.
+export const CUT = 0.7;                                          // how far into a jump the engines stop
+const PLASMA = ['#1238a8', '#2478ff', '#7fdcff', '#ffffff'];     // from the cool edge to the hot middle
+const WHITE_HOT = ['#4fc3ff', '#b8f0ff', '#ffffff', '#ffffff'];
+const RUBBLE = ['#060d22', '#2c3f6e', '#8aa5cc', '#7fdcff'];
+// Lightning from one point to another, which jumps to a new shape 20 times a second.
+function bolt(ctx, x0, y0, x1, y1, seed, time, wild = 9) {
+  const jump = Math.floor(time / 50), parts = 5;
+  const at = (i, shift) => (i % parts ? (hash(seed * 13 + i, jump + shift) - 0.5) * wild : 0);
+  for (const [color, down] of [['#2478ff', 1], ['#eaffff', 0]]) {
+    ctx.fillStyle = color;
+    for (let i = 0; i < parts; i++) {
+      pixelLine(ctx, mix(x0, x1, i / parts) + at(i, 0), mix(y0, y1, i / parts) + at(i, 500) + down,
+        mix(x0, x1, (i + 1) / parts) + at(i + 1, 0), mix(y0, y1, (i + 1) / parts) + at(i + 1, 500) + down);
+    }
+  }
+}
+// Broken pieces thrown up from the ground, `age` seconds ago.
+function rubble(ctx, x, y, age, count, wide, seed) {
+  for (let i = 0; i < count; i++) {
+    const left = 1 - age / (0.7 + hash(i, seed) * 0.6);
+    if (age < 0 || left <= 0) continue;
+    const px = x + (hash(i, seed + 1) - 0.5) * 20 + (i / (count - 1) - 0.5) * 2 * wide * age;
+    const py = y - (60 + hash(i, seed + 2) * 85) * age + 170 * age * age;
+    const size = i % 3 ? 2 : 3;
+    ctx.fillStyle = RUBBLE[i % 4];
+    ctx.fillRect(Math.round(px), Math.round(py), size, size);
+    ctx.fillStyle = '#dff2ff'; // lit from above
+    ctx.fillRect(Math.round(px), Math.round(py), size - 1, 1);
+  }
+}
+// A ring racing outwards over the ground, with a bright edge.
+function shockwave(ctx, x, y, age, far) {
+  if (age < 0 || age >= 1) return;
+  const wide = 10 + Math.sqrt(age) * far;
+  ctx.globalAlpha = 1 - age;
+  for (const [shrink, color, size] of [[0.86, '#2478ff', 2], [0.94, '#7fdcff', 2], [1, '#ffffff', 2]]) {
+    ctx.fillStyle = color;
+    ellipse(ctx, x, y, wide * shrink, wide * shrink * 0.2, Math.ceil(wide * 3), size);
+  }
+  ctx.globalAlpha = 1;
+}
+// One wing is five blades of light. `open` goes from 0 (folded) to 1.
+function wings(ctx, x, y, open, time) {
+  for (const side of [-1, 1]) {
+    for (let blade = 0; blade < 5; blade++) {
+      const angle = mix(1.5, -0.75 + blade * 0.38, open), long = (31 - blade * 4) * open + Math.sin(time / 60 + blade) * 1.5;
+      for (let i = 5; i < long; i++) {
+        const px = Math.round(x + side * Math.cos(angle) * i), py = Math.round(y + Math.sin(angle) * i + (i / 14) ** 2);
+        ctx.fillStyle = '#2478ff';
+        ctx.fillRect(px, py, 1, i < long * 0.6 ? 4 : 3);
+        ctx.fillStyle = i > long - 4 ? '#ffffff' : '#9fe6ff';
+        ctx.fillRect(px, py, 1, i < long * 0.6 ? 2 : 1);
+      }
+    }
+  }
+}
+function jet(ctx, x, y, long, time) {
+  for (let i = 0; i < long; i++) {
+    const part = i / long, half = Math.max(0, Math.round((1 - part) * 3 + noise(i / 3, time / 40) * 1.6 - 0.6));
+    const diamond = Math.floor(i - time / 30) % 8 === 0; // the bright knots in a rocket's flame
+    ctx.fillStyle = PLASMA[part < 0.45 ? 2 : part < 0.75 ? 1 : 0];
+    ctx.fillRect(x - half, y + i, half * 2 + 1, 1);
+    if (part > 0.7) continue;
+    ctx.fillStyle = '#ffffff';
+    const core = diamond ? half : half >> 1;
+    ctx.fillRect(x - core, y + i, core * 2 + 1, 1);
+  }
+}
+const NOVA_COLORS = {
+  k: '#060d22', W: '#ffffff', w: '#cfe0f7', v: '#8aa5cc', C: '#7cc8ff', B: '#2f86f0', b: '#1a4fb8', d: '#0f2a6b',
+  p: '#35c8ff', g: '#4fe0ff', E: '#eaffff',
+};
+const NOVA_ECHO = Object.fromEntries(Object.keys(NOVA_COLORS).map((letter) => [letter, '#2f9cff']));
+function leapNova(ctx, { x, y, fromX, fromY, charge, t, flown, time, rows, flip }, front) {
+  if (!t) { // charging up
+    const core = y - 9;
+    if (!front) {
+      glow(ctx, x, y, 42 * charge, '#1c6bff', 1);
+      for (let i = 0; i < 64; i++) { // a launch pad of light, with beams standing on it
+        const angle = (i / 64) * Math.PI * 2 + time / 240;
+        if (i % 8 > 5) continue;
+        const px = Math.round(x + Math.cos(angle) * 27 * charge), py = Math.round(y + Math.sin(angle) * 6 * charge);
+        ctx.fillStyle = i % 8 ? '#7fdcff' : '#ffffff';
+        ctx.fillRect(px, py, 2, 1);
+        if (i % 8 !== 2) continue;
+        ctx.globalAlpha = 0.55;
+        ctx.fillStyle = '#4fc3ff';
+        ctx.fillRect(px, py - Math.round(34 * charge), 1, Math.round(34 * charge));
+        ctx.globalAlpha = 1;
+      }
+      return;
+    }
+    for (let i = 0; i < 26; i++) { // streaks are pulled into the reactor
+      const near = (charge * 1.7 + hash(i, 96)) % 1, angle = hash(i, 97) * Math.PI * 2, far = (1 - near) * 46;
+      ctx.fillStyle = i % 3 ? '#7fdcff' : '#ffffff';
+      pixelLine(ctx, x + Math.cos(angle) * (far + 3), core + Math.sin(angle) * (far + 3), x + Math.cos(angle) * (far + 9), core + Math.sin(angle) * (far + 9));
+    }
+    for (let i = 0; i < 4; i++) if (charge > 0.3) bolt(ctx, x, core, x + (i - 1.5) * 17, y, i, time, 10);
+    glow(ctx, x, core, 6 + charge * 12, '#4fc3ff', 1);
+    return;
+  }
+
+  const cut = clamp((t - CUT) / (1 - CUT), 0, 1), middle = y - 16;
+  if (!front) {
+    // The blast: one huge fireball, a white-hot one inside it, and two more that go off beside it.
+    if (flown < 0.16) glow(ctx, fromX, fromY - 12, 90, '#bfefff', 1 - flown / 0.16);
+    glow(ctx, fromX, fromY - 8, 64, '#1c6bff', clamp(1 - flown / 0.7, 0, 1));
+    explosion(ctx, fromX - 27, fromY - 5, (flown - 0.1) / 0.5, 18, time, PLASMA);
+    explosion(ctx, fromX + 27, fromY - 5, (flown - 0.16) / 0.5, 18, time + 90, PLASMA);
+    explosion(ctx, fromX, fromY - 10, flown / 0.72, 42, time, PLASMA);
+    explosion(ctx, fromX, fromY - 8, flown / 0.36, 24, time, WHITE_HOT);
+    shockwave(ctx, fromX, fromY, flown / 0.5, 74);
+    shockwave(ctx, fromX, fromY, (flown - 0.12) / 0.5, 56);
+
+    // The column of fire he leaves behind, with knots of light running down it.
+    const tall = Math.min(fromY - y, 210), fade = clamp(1 - flown / 0.75, 0, 1);
+    for (let i = 0; i < tall * (fade > 0); i++) {
+      const half = (3 + noise(i / 6, time / 60) * 5 + (i % 18 < 5 ? 2 : 0)) * fade;
+      const px = mix(x, fromX, i / Math.max(1, fromY - y)) + (noise(i / 9 + 30, time / 90) - 0.5) * 5;
+      ctx.fillStyle = i % 18 < 5 ? '#7fdcff' : '#2478ff';
+      ctx.fillRect(Math.round(px - half), y + i, Math.round(half * 2), 1);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(Math.round(px - half * 0.3), y + i, Math.round(half * 0.6), 1);
+    }
+    for (const start of [0.1, 0.24, 0.38]) { // rings of air where he breaks the sound barrier
+      const age = (flown - start) / 0.35;
+      if (age < 0 || age >= 1) continue;
+      ctx.globalAlpha = 1 - age;
+      ctx.fillStyle = '#dff6ff';
+      ellipse(ctx, x, y - 4 + age * 46, 9 + age * 27, 3 + age * 5, 70, 2);
+      ctx.globalAlpha = 1;
+    }
+    glow(ctx, x, middle, 40, '#1c6bff', 1);
+    wings(ctx, x, middle, Math.min(1, t * 4) * (1 - cut), time);
+    for (let i = 3; i > 0; i--) { // pictures of himself that lag behind, above him once he drops
+      ctx.globalAlpha = 0.5 - i * 0.12;
+      drawSprite(ctx, rows, x, Math.round(y + i * (cut ? -13 * cut : 12 * (1 - t))), NOVA_ECHO, flip);
+    }
+    ctx.globalAlpha = 1;
+    return;
+  }
+
+  rubble(ctx, fromX, fromY, flown, 20, 85, 98);
+  if (flown < 0.42) for (let i = 0; i < 6; i++) { // lightning bursts out of the fireball
+    const angle = Math.PI * (0.05 + 0.18 * i);
+    bolt(ctx, fromX, fromY - 8, fromX + Math.cos(angle) * 52, fromY - 8 - Math.sin(angle) * 40, i + 10, time, 16);
+  }
+  if (!cut) {
+    const long = Math.round(18 + 14 * (1 - t) + Math.sin(time / 25) * 3);
+    for (const side of [-5, 4]) jet(ctx, x + side, y - 1, long, time + side * 40);
+    return;
+  }
+  // Falling like a meteor: a shield of hot air under him, and streaks rushing past.
+  for (let dx = -19; dx <= 19; dx++) {
+    const py = Math.round(y + 7 - (dx / 19) ** 2 * 27), thick = Math.round((1 - Math.abs(dx) / 24) * 6 * cut);
+    for (let i = 0; i < thick; i++) {
+      ctx.fillStyle = PLASMA[clamp(3 - Math.floor(i / 1.5), 0, 3)];
+      ctx.fillRect(x + dx, py - i, 1, 1);
+    }
+    const tail = Math.round(noise(dx / 2 + 60, time / 45) * 26 * cut);
+    if (Math.abs(dx) < 12) continue;
+    ctx.fillStyle = dx % 2 ? '#2478ff' : '#7fdcff';
+    ctx.fillRect(x + dx, py - 5 - tail, 1, tail);
+  }
+  for (let i = 0; i < 12; i++) {
+    const px = x + (hash(i, 99) - 0.5) * 58, long = 10 + hash(i, 100) * 18;
+    ctx.fillStyle = i % 3 ? '#7fdcff' : '#ffffff';
+    ctx.fillRect(Math.round(px), Math.round(y - 12 - ((hash(i, 101) + time / 160) % 1) * 46), 1, Math.round(long * cut));
+  }
+}
+function landNova(ctx, x, y, age, time, front) {
+  if (!front) {
+    if (age < 0.14) glow(ctx, x, y - 10, 95, '#d8f6ff', 1 - age / 0.14); // the flash
+    glow(ctx, x, y - 6, 62, '#1c6bff', clamp(1 - age / 0.9, 0, 1));
+    if (age < 0.3) { // the streak he came down in, thinning out
+      const half = Math.round(15 * (1 - age / 0.3));
+      for (const [share, color, alpha] of [[1, '#2478ff', 0.45], [0.6, '#7fdcff', 0.6], [0.25, '#ffffff', 0.9]]) {
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = color;
+        ctx.fillRect(Math.round(x - half * share), y - 130, Math.round(half * share * 2), 130);
+      }
+      ctx.globalAlpha = 1;
+    }
+    explosion(ctx, x - 23, y - 3, (age - 0.04) / 0.5, 20, time, PLASMA);
+    explosion(ctx, x + 23, y - 3, (age - 0.04) / 0.5, 20, time + 70, PLASMA);
+    explosion(ctx, x, y - 5, age / 0.55, 32, time, PLASMA);
+    // A dome of armoured glass flickers on around him, and goes out from the top down.
+    const on = clamp((age - 0.16) / 0.16, 0, 1), off = clamp((age - 0.75) / 0.5, 0, 1);
+    if (on && off < 1) {
+      const size = 37 * on;
+      for (let dy = 0; dy < size * (1 - off); dy++) {
+        const half = Math.sqrt(size * size - dy * dy), row = Math.floor(dy / 6);
+        for (let dx = -Math.round(half); dx <= half; dx++) {
+          const edge = half - Math.abs(dx) < 2 || dy > size - 2;
+          const seam = dy % 6 === 0 || (dx + 200 + (row % 2) * 5) % 10 === 0;
+          const lit = hash(Math.floor((dx + 200 + (row % 2) * 5) / 10), row + Math.floor(time / 130)) < 0.16;
+          if (!edge && !seam && !lit) continue;
+          ctx.globalAlpha = edge ? 0.9 : seam ? 0.4 : 0.25;
+          ctx.fillStyle = edge ? '#b8f0ff' : '#4fc3ff';
+          ctx.fillRect(Math.round(x) + dx, y - dy, 1, 1);
+        }
+      }
+      ctx.globalAlpha = 1;
+    }
+    return;
+  }
+  shockwave(ctx, x, y, age / 0.55, 92);
+  shockwave(ctx, x, y, (age - 0.1) / 0.6, 70);
+  shockwave(ctx, x, y, (age - 0.22) / 0.6, 48);
+  mist(ctx, x, y, age / 1.1, 70); // dust rolls away
+  rubble(ctx, x, y, age, 26, 95, 102);
+  if (age < 0.7) { // lightning crawls out over the ground
+    for (const side of [-1, 1]) {
+      bolt(ctx, x + side * 8, y, x + side * (24 + age * 40), y + 1, side + 30, time, 8);
+      if (age < 0.4) bolt(ctx, x + side * 6, y - 4, x + side * (30 + age * 30), y - 24, side + 40, time, 14);
+    }
+  }
+  if (age > 0.55) { // steam hisses out of the shoulders as he stands up
+    for (let i = 0; i < 16; i++) {
+      const side = i % 2 ? 1 : -1, part = (age - 0.55 - hash(i, 105) * 0.35) / 0.6;
+      if (part < 0 || part > 1) continue;
+      const size = 1 + Math.round(part * 3);
+      ctx.globalAlpha = 0.7 * (1 - part);
+      ctx.fillStyle = i % 3 ? '#dff2ff' : '#9fc8ee';
+      ctx.fillRect(Math.round(x + side * (10 + part * 20)), Math.round(y - 18 - part * (8 + hash(i, 106) * 12)), size, size);
+    }
+    ctx.globalAlpha = 1;
+  }
+}
+// A dent with light still glowing in its cracks.
+function crater(ctx, x, y) {
+  glow(ctx, x, y + 2, 14, '#1c6bff', 0.6);
+  for (let dx = -11; dx <= 10; dx++) {
+    const deep = Math.round(2.6 * (1 - ((dx + 0.5) / 11.5) ** 2) + hash(dx, 107));
+    for (let i = 0; i < deep; i++) {
+      ctx.fillStyle = i ? '#0b1638' : '#050a1c';
+      ctx.fillRect(x + dx, y + i, 1, 1);
+    }
+  }
+  for (const [from, lean, long] of [[-8, -1, 5], [-4, -0.5, 8], [0, 0.3, 10], [4, 0.6, 7], [8, 1, 5]]) {
+    for (let i = 0; i < long; i++) {
+      ctx.fillStyle = i < 2 ? '#ffffff' : i < long * 0.6 ? '#7fdcff' : '#2478ff';
+      ctx.fillRect(Math.round(x + from + lean * i + (hash(i, from + 108) - 0.5) * 2), y + i, 1, 1);
+    }
+  }
+}
+
 // ---------- the list ----------
 
 // What the player can wear. `head` is how many rows of `stand` are the head. `trail` is how
 // many pixels above the feet the scarf (or long hair) streams from; its colors are r and R.
 // `climbs` is how many daily climbs unlock it. Pixels marked E shine with the `light` color,
 // and `aura` is the soft light around the whole climber (blue if left out).
+// `kneel` is a picture for take-off and landing, and `thuds` makes the climber overshoot the
+// branch and slam down on it.
+const SCARF = { id: 'scarf', name: 'Red Scarf', colors: SPRITE_COLORS, stand: STAND, leap: LEAP, head: 7, trail: 10, hand: [5, 18], climbs: 0 };
 export const SKINS = [
-  { id: 'scarf', name: 'Red Scarf', colors: SPRITE_COLORS, stand: STAND, leap: LEAP, head: 7, trail: 10, hand: [5, 18], climbs: 0 },
+  SCARF,
+  // Two quick rewards for new players: the same climber in other colors.
+  { ...SCARF, id: 'emerald', name: 'Emerald Scarf', colors: EMERALD, climbs: 1 },
+  { ...SCARF, id: 'golden', name: 'Golden Scarf', colors: GOLDEN, climbs: 3 },
   makeSkin({ id: 'saint', name: 'Crimson Saint', climbs: 5, half: SAINT, darker: 'rR Dd hH', arm: [13, 17, 3, 6], legs: 99,
     head: 12, trail: 13, strands: 3, leaps: leapWind, lands: landWind, colors: {
       k: '#0b0a1e', h: '#ffe9b8', H: '#b98d4f', r: '#f8f9ff', R: '#b4bfe2', u: '#e23a47', U: '#9c1c36',
@@ -804,8 +1170,10 @@ export const SKINS = [
       E: '#ff1020', m: '#4a5478', M: '#b6c2e0', c: '#62f4ff', C: '#eaffff',
     } }),
   makeSkin({ id: 'armour', name: 'Void Armour', climbs: 14, half: ARMOUR, darker: 'CB BA Aa', arm: [16, 22, 4, 5], legs: 20,
-    head: 11, light: '#4a10a8', aura: '#7a2be0', effect: drawVoid, pulse: true, sinks: true, leaps: leapVoid, lands: landVoid, marks: cracks, colors: {
+    head: 11, light: '#4a10a8', aura: '#7a2be0', effect: drawVoid, pulse: '#f0ccff', sinks: true, leaps: leapVoid, lands: landVoid, marks: cracks, colors: {
       k: '#040308', a: '#13111b', A: '#262332', B: '#454054', C: '#857d9e', p: '#9a2cf5', E: '#efc9ff',
     } }),
+  makeSkin({ id: 'nova', name: 'Nova Android', climbs: 17, half: ANDROID, kneel: ANDROID_KNEEL, darker: 'Ww wv CB Bb', arm: [13, 23, 6, 5], legs: 99,
+    head: 12, light: '#0b49c8', aura: '#1238a8', effect: drawNova, pulse: '#ffffff', thuds: true, leaps: leapNova, lands: landNova, marks: crater, colors: NOVA_COLORS }),
 ];
-export const VIOLET_SCARF = { ...SKINS[0], colors: GHOST_COLORS }; // a rival in the red scarf
+export const VIOLET_SCARF = { ...SCARF, colors: GHOST_COLORS }; // a rival in the red scarf

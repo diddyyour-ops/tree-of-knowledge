@@ -74,6 +74,7 @@ export const boardJoin = (name, ticket) => callFunction('leaderboard_join', { p_
 export const boardTop = (day, ticket) => callFunction('leaderboard_top', { p_day: day, p_ticket: ticket });
 export const boardSubmit = (ticket, day, height) =>
   callFunction('leaderboard_submit', { p_ticket: ticket, p_day: day, p_height: height });
-// Saves your daily climbs if they are further than the ones online, and returns what is there now.
-export const playerSync = (ticket, { total, count = 0, date = null }) =>
-  callFunction('player_sync', { p_ticket: ticket, p_climbs: total, p_streak: count, p_day: date });
+// Saves your daily climbs if they are further than the ones online, and your skin unless it is
+// null. Returns what is there now.
+export const playerSync = (ticket, { total, count = 0, date = null }, skin) =>
+  callFunction('player_sync', { p_ticket: ticket, p_climbs: total, p_streak: count, p_day: date, p_skin: skin });

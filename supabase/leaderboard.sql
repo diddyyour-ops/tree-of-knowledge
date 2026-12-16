@@ -2,10 +2,11 @@
 create table public.players (
   ticket uuid primary key default gen_random_uuid(), -- secret that proves the name is yours
   name text not null check (name ~ '^[A-Za-z0-9_]{3,16}$'),
-  -- A copy of the player's progress, so a recovery code can bring it back. Climbs unlock skins.
+  -- A copy of the player's progress, so a profile code can bring it back. Climbs unlock skins.
   climbs int not null default 0 check (climbs between 0 and 100000),
   streak int not null default 0 check (streak between 0 and climbs),
   last_day date,                                     -- the last daily climb
+  skin text check (skin ~ '^[a-z]{1,20}$'),          -- the skin they wear; null until they choose one
   created_at timestamptz not null default now()
 );
 create unique index players_name on public.players (lower(name)); -- "Fox" and "fox" are one name
@@ -44,18 +45,20 @@ begin
 exception when unique_violation then return json_build_object('error', 'taken');
 end $$;
 
--- Keeps the player's progress if it is further than what is saved, then returns what is saved.
+-- Keeps the player's progress if it is further than what is saved, and the skin if one is sent,
+-- then returns what is saved.
 -- shortcut: the game counts the climbs, not the database, so a cheat can send a made-up number;
 -- count the rows in scores instead if skins ever cost something.
-create function public.player_sync(p_ticket uuid, p_climbs int, p_streak int, p_day date)
+create function public.player_sync(p_ticket uuid, p_climbs int, p_streak int, p_day date, p_skin text default null)
 returns json language plpgsql security definer set search_path = '' as $$
 declare me public.players;
 begin
   update public.players set climbs = p_climbs, streak = p_streak, last_day = p_day
   where ticket = p_ticket and (p_climbs > climbs or (p_climbs = climbs and p_day > last_day));
+  if p_skin is not null then update public.players set skin = p_skin where ticket = p_ticket; end if;
   select * into me from public.players where ticket = p_ticket;
   if not found then return json_build_object('error', 'unknown'); end if;
-  return json_build_object('name', me.name, 'climbs', me.climbs, 'streak', me.streak, 'day', me.last_day,
+  return json_build_object('name', me.name, 'climbs', me.climbs, 'streak', me.streak, 'day', me.last_day, 'skin', me.skin,
     'best', (select coalesce(max(height), 0) from public.scores where player = p_ticket and day is null));
 end $$;
 
@@ -84,7 +87,8 @@ begin
   if not exists (select 1 from public.players where ticket = p_ticket)
   then return json_build_object('error', 'unknown'); end if;
   -- "Today" differs around the world, so allow a day either side.
-  if p_day is not null and (abs(p_day - (now() at time zone 'utc')::date) > 1 or p_height > 13000)
+  -- No daily climb can pass 20,700 m: two keyboard resets, then a last answer with all 26 letters.
+  if p_day is not null and (abs(p_day - (now() at time zone 'utc')::date) > 1 or p_height > 20700)
   then raise exception 'not a possible daily climb'; end if;
   insert into public.scores as old (player, day, height) values (p_ticket, p_day, p_height)
   on conflict (player, day) do update set height = excluded.height, created_at = now()
@@ -92,7 +96,7 @@ begin
   return public.leaderboard_top(p_day, p_ticket);
 end $$;
 
-revoke all on function public.leaderboard_join(text, uuid), public.player_sync(uuid, int, int, date),
+revoke all on function public.leaderboard_join(text, uuid), public.player_sync(uuid, int, int, date, text),
   public.leaderboard_top(date, uuid), public.leaderboard_submit(uuid, date, int) from public;
-grant execute on function public.leaderboard_join(text, uuid), public.player_sync(uuid, int, int, date),
+grant execute on function public.leaderboard_join(text, uuid), public.player_sync(uuid, int, int, date, text),
   public.leaderboard_top(date, uuid), public.leaderboard_submit(uuid, date, int) to anon, authenticated;

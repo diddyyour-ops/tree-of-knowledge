@@ -4,7 +4,7 @@
 
 export const ROUNDS = 7;             // prompts in a daily climb or a duel
 export const SECONDS = 25;           // time to answer each prompt (duel_state in duels.sql uses it too)
-export const FULL_TREE_BONUS = 600;  // extra metres for lighting all 26 letters
+export const FULL_TREE_BONUS = 1500; // extra metres for lighting all 26 letters
 
 // Endless gets quicker: one second less every 3 prompts, but never under 12.
 export const secondsFor = (mode, turn) =>
@@ -344,6 +344,16 @@ export function scoreTurn(text, prompt, known, lit) {
   };
 }
 
+// What to shout when a turn brings the full keyboard closer, or '' if it's nothing special.
+export function milestone({ full, fresh, lit }) {
+  if (full || !fresh) return '';
+  const left = ALPHABET.length - lit.length;
+  if (left <= 3) return `Only ${left} ${left === 1 ? 'letter' : 'letters'} left!`;
+  const passed = (mark) => lit.length >= mark && lit.length - fresh.length < mark;
+  if (passed(20)) return `${lit.length} letters lit!`;
+  return passed(13) ? `Halfway! ${lit.length} letters lit` : '';
+}
+
 // Scores a whole list of answers in order, starting from a dark tree. Both players in a
 // duel run this on the same two lists with the same answer bank, so they agree on the score.
 export function scoreAll(answers, prompts, known) {
@@ -387,12 +397,18 @@ export function shuffle(list, random) {
   return copy;
 }
 
-// The 7 prompts for a day. Every prompt draws a number made from the date and its own id, and
-// the lowest 7 win. So adding a prompt to the game rarely changes that day's climb, while
-// shuffling the whole list would change nearly all of it.
+// Counts days, so two dates can be compared: dayNumber('2026-12-15') - dayNumber('2026-12-14') is 1.
+const dayNumber = (date) => Date.parse(`${date}T00:00Z`) / 86400000;
+
+// The 7 prompts for a day. The bank is split into three groups, and each week uses one group, so
+// a prompt stays away for at least two weeks. Within its week, every prompt draws a number made
+// from the week and its own id, and each day takes the next 7 in that order. So a prompt added
+// at the end of prompts.json changes at most one of a day's prompts.
 export function dailyPrompts(prompts, date) {
-  const draw = new Map(prompts.map((p) => [p, seededRandom(`${date} ${p.id}`)()]));
-  return [...prompts].sort((a, b) => draw.get(a) - draw.get(b)).slice(0, ROUNDS);
+  const week = Math.floor(dayNumber(date) / 7), day = dayNumber(date) % 7;
+  const group = prompts.filter((_, i) => i % 3 === week % 3);
+  const draw = new Map(group.map((p) => [p, seededRandom(`${week} ${p.id}`)()]));
+  return group.sort((a, b) => draw.get(a) - draw.get(b)).slice(day * ROUNDS, (day + 1) * ROUNDS);
 }
 
 // Today's date on the player's own clock, e.g. "2026-12-14".
@@ -424,7 +440,7 @@ const BOT_NAMES = ['SapRunner', 'owlbert', 'Fernanda_V', 'TwigSnapper', 'quizzly
 // High scores that strong players really reach (from simulated games). In endless there is a
 // jump after about 5,000 m, because lighting the whole tree pays a big bonus.
 const BOT_DAILY = [4700, 4400, 4200, 4000, 3800, 3600, 3300, 3000, 2700, 2300];
-const BOT_ENDLESS = [10700, 9400, 7800, 6900, 5100, 4800, 4600, 4300, 3900, 3400];
+const BOT_ENDLESS = [11600, 10300, 8700, 7800, 5100, 4800, 4600, 4300, 3900, 3400];
 
 // Tops a board up to 10 rows. `day` is the daily board's date, or null for endless. The
 // date is the random seed, so everyone sees the same practice climbers on the same day.
@@ -462,19 +478,40 @@ export const ZONES = [
 export const zoneIndex = (height, endless) =>
   ZONES.slice(0, endless ? 5 : 7).findLastIndex((zone) => height >= zone.from);
 
+// The saved daily climb ({ date, run }) if it is today's, or null if today's is still to be started.
+export const todaysClimb = (saved, today) => (saved?.date === today ? saved.run : null);
+
 // Finished daily climbs, all together. Saves from before `total` existed only have the streak.
 export const climbsDone = (streak) => streak?.total ?? streak?.count ?? 0;
 
-// Days in a row with a finished daily climb (`count`), and all of them together (`total`).
-// `previous` is what this returned last time, or null.
+// What the next daily climbs lead to: { items, left, at }, or null when everything is unlocked.
+// `items` can be two things at once, like a climber and a map.
+export function nextReward(rewards, done) {
+  const at = Math.min(...rewards.map((item) => item.climbs).filter((n) => n > done));
+  return at === Infinity ? null : { items: rewards.filter((item) => item.climbs === at), left: at - done, at };
+}
+
+// Can a climb today carry the streak on? 'yes', 'forgiven' (yesterday was missed, which is fine
+// once in 7 days), or null. `streak` is what nextStreak returned last time, or null.
+export function streakStatus(streak, today) {
+  if (!streak) return null;
+  const now = dayNumber(today), gap = now - dayNumber(streak.date);
+  if (gap === 1) return 'yes';
+  const lastForgiven = streak.forgiven ? dayNumber(streak.forgiven) : -Infinity;
+  return gap === 2 && now - lastForgiven >= 7 ? 'forgiven' : null;
+}
+
+// Daily climbs finished without a break (`count`), and all of them together (`total`).
+// `forgiven` is the last day a climb made up for a missed one.
+// shortcut: `forgiven` is not saved online, so a profile code may forgive one extra day.
 export function nextStreak(previous, today) {
   if (previous?.date >= today) return previous; // later than today: you flew west after your climb
-  const [year, month, day] = today.split('-').map(Number);
-  const yesterday = localDate(new Date(year, month - 1, day - 1));
+  const status = streakStatus(previous, today);
   return {
-    count: previous?.date === yesterday ? previous.count + 1 : 1,
+    count: status ? previous.count + 1 : 1,
     total: climbsDone(previous) + 1,
     date: today,
+    forgiven: status === 'forgiven' ? today : previous?.forgiven,
   };
 }
 
@@ -482,7 +519,7 @@ export function nextStreak(previous, today) {
 export const furthestStreak = (mine, { climbs, streak, day }) =>
   (climbs > climbsDone(mine) ? { count: streak, total: climbs, date: day } : mine);
 
-// A recovery code is a player's secret ticket: 32 letters and numbers, usually with dashes.
+// A profile code is a player's secret ticket: 32 letters and numbers, usually with dashes.
 // Returns it without them, or null if it can't be one.
 export function parseTicket(text) {
   const ticket = text.trim().toLowerCase().replace(/-/g, '');
@@ -498,8 +535,8 @@ export function shareText(title, results, height) {
 
 // "21 of 26 letters", or how many times the whole alphabet was finished.
 export function lettersLit(results) {
-  const trees = results.filter((r) => r.full).length;
+  const resets = results.filter((r) => r.full).length;
   const count = `${results.at(-1)?.lit.length ?? 0} of 26 letters`;
-  if (!trees) return count;
-  return `${trees} full ${trees > 1 ? 'trees' : 'tree'}${results.at(-1).lit ? ` and ${count}` : ''}`;
+  if (!resets) return count;
+  return `${resets} keyboard ${resets > 1 ? 'resets' : 'reset'}${results.at(-1).lit ? ` and ${count}` : ''}`;
 }

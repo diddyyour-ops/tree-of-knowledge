@@ -23,7 +23,8 @@ supabase.com. It undoes everything it does.
 
 ## Add prompts
 
-1. Add them to `prompts.json`. Rarer answers go in `extras.json`, under the prompt's id.
+1. Add them at the end of `prompts.json`, because the order decides which week a prompt is used in.
+   Rarer answers go in `extras.json`, under the prompt's id.
 2. Run `node --test`.
 3. Run `node supabase/seed.js > supabase/seed.sql` and paste that file into the SQL Editor.
    **Do this before the new prompts go live.** The database refuses any duel that picks a prompt
@@ -32,7 +33,8 @@ supabase.com. It undoes everything it does.
 ## Names and progress
 
 Skins and streaks are saved in the player's browser. Once a player adds a username, a copy is kept
-online too. Their recovery code (Leaderboard, then Recovery code) brings it back on any device.
+online too, with the skin they wear. Their profile code (Customize, then My profile code) brings it
+all back on any device.
 
 ## After the new version goes live
 
@@ -47,9 +49,10 @@ it as described in `supabase/schema.sql`.
 | `main.js` | Every screen, and the flow of a climb or duel |
 | `art.js` | Paints the tree and the sky, and moves the climbers |
 | `skins.js` | The climbers: how each looks, jumps and lands. Add new skins here. |
-| `pixels.js` | Small drawing tools that `art.js` and `skins.js` share |
+| `mountain.js`, `city.js` | The Monk Mountain and Neon City maps. The list of maps is in `art.js`. |
+| `pixels.js` | Small drawing tools that `art.js`, the maps and `skins.js` share |
 | `sound.js` | The sounds |
 | `database.js` | Talks to Supabase |
-| `rules.test.js`, `art.test.js` | The tests. The second plays every skin's jump on a pretend canvas. |
+| `rules.test.js`, `art.test.js`, `main.test.js` | The tests. The second plays every skin's jump on a pretend canvas, the third a daily climb on a pretend page. |
 | `supabase/` | The database's tables and functions |
 | `supabase/review.md` | How to research wrong answers that keep coming up |

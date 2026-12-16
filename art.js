@@ -1,4 +1,5 @@
 // art.js: paints the tree and the sky, and moves the climbers (skins.js draws them).
+// The other maps are in mountain.js and city.js.
 // Everything is drawn by code on a small canvas that CSS stretches to fill the window, which
 // is what makes big pixels.
 //
@@ -6,11 +7,13 @@
 //   metres = the score, as shown to the player
 //   "up"   = art pixels above the ground (METRES_PER_PIXEL metres each)
 
-import { LEVELS } from './rules.js';
-import { clamp, mix, hash, noise, makeCanvas, glow, drawSprite } from './pixels.js';
-import { SKINS, VIOLET_SCARF, drawClimber } from './skins.js';
+import { LEVELS, ZONES } from './rules.js';
+import { clamp, mix, hash, noise, makeCanvas, glow, drawSprite, pixelBuffer, shade, clump } from './pixels.js';
+import { MOUNTAIN } from './mountain.js';
+import { CITY } from './city.js';
+import { SKINS, VIOLET_SCARF, CUT, drawClimber } from './skins.js';
 
-const METRES_PER_PIXEL = 2.92; // puts a full alphabet (6,500 m) at the treetop
+const METRES_PER_PIXEL = 2.92; // puts the treetop at about 6,500 m
 const CHUNK = 256;        // the tree is painted in slices this tall, only when needed
 const TREE_TOP = 2260;    // where the trunk ends on a normal climb
 const CROWN = 1480;       // where the thick glowing canopy begins
@@ -25,58 +28,13 @@ const SOIL = ['#07061a', '#0c0a26', '#120f35', '#1a1647'];
 
 let skin = SKINS[0], rivalSkin = VIOLET_SCARF;
 
-// ---------- painting with pixels ----------
-
-// Dithering: a repeating 4x4 pattern that fakes in-between shades using few colors,
-// the way 16-bit consoles did.
-const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
-const dither = (x, y) => BAYER[(y & 3) * 4 + (x & 3)] / 16 - 0.47;
-const shade = (palette, value, x, y) =>
-  palette[clamp(Math.round(value + dither(x, y) * 0.9), 0, palette.length - 1)];
-
-// Lets us set single pixels quickly, then turns them into a picture.
-function pixelBuffer(width, height) {
-  const canvas = makeCanvas(width, height);
-  const ctx = canvas.getContext('2d');
-  const image = ctx.createImageData(width, height);
-  const set = (x, y, hex) => {
-    x |= 0; y |= 0;
-    if (x < 0 || y < 0 || x >= width || y >= height) return;
-    const i = (y * width + x) * 4;
-    const n = parseInt(hex.slice(1), 16);
-    image.data[i] = n >> 16;
-    image.data[i + 1] = (n >> 8) & 255;
-    image.data[i + 2] = n & 255;
-    image.data[i + 3] = 255;
-  };
-  return { set, finish: () => { ctx.putImageData(image, 0, 0); return canvas; } };
-}
-
-// A round clump of leaves (or cloud), lit from the upper left.
-function clump(set, cx, cy, radius, palette, seed, squash = 1) {
-  const ry = radius * squash;
-  for (let y = -Math.ceil(ry); y <= ry; y++) {
-    for (let x = -Math.ceil(radius); x <= radius; x++) {
-      const nx = x / radius, ny = y / ry;
-      const edge = Math.hypot(nx, ny) + (noise(x / 5 + seed * 9, y / 4 + seed * 5) - 0.5) * 0.7;
-      if (edge > 0.92) continue;
-      // Small overlapping scales read as leaves.
-      const rowIndex = Math.floor((y + 200) / 3);
-      const along = x + 200 + (rowIndex % 2) * 2;
-      const leaf = hash(Math.floor(along / 4) + seed * 31, rowIndex) * 1.4
-        + (along % 4 < 2 ? 0.5 : -0.3) + ((y + 200) % 3 === 0 ? 0.4 : -0.2);
-      const light = 2.1 - ny * 1.5 - nx * 0.9 - Math.max(0, edge - 0.6) * 3;
-      set(cx + x, cy + y, shade(palette, light + leaf - 0.5, x, y));
-    }
-  }
-}
-
 // ---------- the world ----------
 
 const canvas = document.getElementById('scene');
 const ctx = canvas.getContext('2d');
 const calm = matchMedia('(prefers-reduced-motion: reduce)'); // some people get motion sick
 
+let world;                 // the map being climbed, one of MAPS
 let W, H;                  // canvas size in art pixels
 let chunks = new Map();    // painted slices of tree, by slice number
 let sky, farTrees, clouds; // pre-painted pictures
@@ -86,12 +44,15 @@ let rings;                 // glowing rings from big landings
 let fireworks;             // bursts waiting to go off: { wait, x, up, color }
 let show = null;           // the light show after a landing: { age, level, color, x, up }
 let leaves;
+let before = null;         // the last picture of the old scene, fading out over the new one: { picture, age }
 // `climber` is you and `ghost` is the rival in a duel. Each has { up, x, side }, plus a `jump`
-// while in the air and a `landing` for a moment after it.
+// while in the air and a `landing` for a moment after it. You also get a `fall` after your last slip.
 let climber, ghost;
 let trail;                 // every branch either of them has landed on
 
-const footLine = () => Math.round(H * (W < 250 ? 0.44 : 0.5)); // screen row for the feet
+let floorTop = null;       // on the menu: a function that says where the top of the box is
+let foot = null;           // the row that gives, or null while climbing
+const footLine = () => foot ?? Math.round(H * (W < 250 ? 0.44 : 0.5)); // screen row for the feet
 // Scores past the top of the tree stay at its tip.
 const toUp = (metres) => Math.min(metres / METRES_PER_PIXEL, endless ? Infinity : TREE_TOP - 20);
 const screenY = (up) => Math.round(footLine() + camera - up);
@@ -118,8 +79,8 @@ function branch(index) {
   };
 }
 
-// Paints one slice of the world, from up = index*CHUNK to (index+1)*CHUNK.
-function paintChunk(index) {
+// Paints one slice of the tree, from up = index*CHUNK to (index+1)*CHUNK.
+function paintTree(index) {
   const { set, finish } = pixelBuffer(W, CHUNK);
   const bottom = index * CHUNK, top = bottom + CHUNK;
   const put = (x, up, hex) => set(Math.floor(x), top - 1 - Math.floor(up), hex);
@@ -222,18 +183,8 @@ function paintChunk(index) {
   return finish();
 }
 
-function paintBackdrops() {
-  // Sky: 4 pixels wide is enough, because the dither pattern repeats every 4.
-  const skyHeight = H + 520;
-  const strip = pixelBuffer(4, skyHeight);
-  for (let y = 0; y < skyHeight; y++) {
-    const value = (1 - y / skyHeight) * (SKY.length - 1);
-    for (let x = 0; x < 4; x++) strip.set(x, y, shade(SKY, value, x, y));
-  }
-  sky = ctx.createPattern(strip.finish(), 'repeat-x');
-  sky.height = skyHeight;
-
-  // A dim forest far behind the great tree.
+// A dim forest far behind the great tree.
+function paintForest() {
   const far = pixelBuffer(W, 330);
   for (let i = 0; i < W / 26 + 1; i++) {
     const x = i * 26 + hash(i, 40) * 18, tall = 90 + hash(i, 41) * 130;
@@ -245,13 +196,54 @@ function paintBackdrops() {
         16 + hash(i, 60 + k) * 10 | 0, FAR_LEAF, i * 7 + k);
     }
   }
-  farTrees = far.finish();
+  return far.finish();
+}
+
+function drawFireflies(ctx, view, time) {
+  for (let i = 0; i < 26; i++) {
+    const x = hash(i, 100) * W + Math.sin(time / 1300 + i) * 14;
+    const y = (hash(i, 101) * H + camera * 0.9 + Math.cos(time / 1700 + i * 2) * 10) % H;
+    if (Math.sin(time / 500 + i * 1.7) < 0) continue;
+    ctx.fillStyle = i % 2 ? '#5ff0ff' : '#cf7bff';
+    ctx.fillRect(Math.round(x), Math.round(y), 1, 1);
+    glow(ctx, Math.round(x), Math.round(y), 5, i % 2 ? '#2a7fd0' : '#6527b0', 0.5);
+  }
+}
+
+// The maps. `climbs` is how many daily climbs unlock one. Every map has the same shape for the
+// jumps, so it only changes what you see.
+const TREE = {
+  id: 'tree', name: 'Great Tree', climbs: 0,
+  zones: ZONES.map((zone) => zone.name), // what its parts are called, from the bottom up
+  sky: SKY, cloud: CLOUD,                // colors, from dark to light for clouds and upwards for the sky
+  clouds: { from: 720, gap: 27 },        // where the 16 clouds float
+  farSpeed: 0.55,                        // how fast the far background sinks while you climb
+  stars: () => 1,                        // how bright they are at this height
+  half: (up) => trunkHalf(up),           // half the width of what you climb
+  paintChunk: paintTree, paintPerch: paintBranch, paintFar: paintForest,
+  drawLife: drawFireflies,               // whatever moves by itself
+};
+export const MAPS = [TREE, MOUNTAIN, CITY];
+world = TREE;
+
+function paintBackdrops() {
+  // Sky: 4 pixels wide is enough, because the dither pattern repeats every 4.
+  const skyHeight = H + 520;
+  const strip = pixelBuffer(4, skyHeight);
+  for (let y = 0; y < skyHeight; y++) {
+    const value = (1 - y / skyHeight) * (world.sky.length - 1);
+    for (let x = 0; x < 4; x++) strip.set(x, y, shade(world.sky, value, x, y));
+  }
+  sky = ctx.createPattern(strip.finish(), 'repeat-x');
+  sky.height = skyHeight;
+
+  farTrees = world.paintFar(W);
 
   clouds = [0, 1, 2].map((n) => {
     const puff = pixelBuffer(150, 56);
     for (let k = 0; k < 7; k++) {
       const size = 12 + hash(k, 70 + n) * 12 - Math.abs(k - 3) * 2;
-      clump(puff.set, 24 + k * 17, Math.round(38 - size * 0.4), Math.round(Math.max(size, 8)) + 5, CLOUD, n * 10 + k, 0.65);
+      clump(puff.set, 24 + k * 17, Math.round(38 - size * 0.4), Math.round(Math.max(size, 8)) + 5, world.cloud, n * 10 + k, 0.65);
     }
     return puff.finish();
   });
@@ -266,7 +258,7 @@ function resize() {
   const widthChanged = width !== W;
   // Keep everyone the same distance from the trunk, which stays in the middle.
   const shift = W ? (width - W) / 2 : 0;
-  for (const spot of [climber, ghost].flatMap((who) => [who, who?.landing, who?.jump?.from, who?.jump?.to]).concat(trail)) if (spot) spot.x += shift;
+  for (const spot of [climber, ghost].flatMap((who) => [who, who?.landing, who?.jump?.from, who?.jump?.to, who?.fall?.from]).concat(trail)) if (spot) spot.x += shift;
   W = canvas.width = width;
   H = canvas.height = height;
   if (widthChanged) chunks = new Map(); // a phone keyboard only changes the height
@@ -276,8 +268,8 @@ function resize() {
 // ---------- drawing one frame ----------
 
 const STAND_ROW = 22; // the row of the picture the feet rest on
-function paintPerch(side, color) {
-  const stand = reach() + 8, length = stand + 20;
+function paintBranch(side, color, stand) {
+  const length = stand + 20;
   const width = length + 14;
   const { set, finish } = pixelBuffer(width, 56);
   const put = (x, y, hex) => set(side > 0 ? x : width - 1 - x, y, hex); // mirrored on the left
@@ -298,6 +290,8 @@ function paintPerch(side, color) {
   clump(put, length, STAND_ROW - 4, 9, palette, 902);
   return finish();
 }
+
+const paintPerch = (side, color, up) => world.paintPerch(side, color, reach() + 8, up, STAND_ROW);
 
 // `grown` goes from 0 (nothing) to 1 (full length): the branch slides out of the bark.
 function drawPerch(spot, grown = 1) {
@@ -350,7 +344,7 @@ function drawShow() {
   for (let i = 0; i < 14 + level * 10; i++) {
     const row = up - 20 + age * 260 - i;
     if (!endless && row > TREE_TOP) continue;
-    const half = trunkHalf(row) * 0.92;
+    const half = world.half(row, W, endless) * 0.92;
     ctx.globalAlpha = fade * 0.6 * (1 - i / (14 + level * 10));
     ctx.fillStyle = bands > 1 ? RAINBOW[Math.floor(i / 8) % bands] : color;
     ctx.fillRect(Math.round(trunkX(row) - half), screenY(row), Math.round(half * 2), 1);
@@ -367,7 +361,7 @@ function drawShow() {
 function drawClouds(time, front) {
   for (let i = 0; i < 16; i++) {
     if ((i % 4 === 0) !== front) continue;
-    let up = 720 + i * 27;
+    let up = world.clouds.from + i * world.clouds.gap;
     if (endless) up += Math.round((camera - up) / 1500) * 1500; // the cloud band repeats
     const y = screenY(up);
     if (y < -60 || y > H + 60) continue;
@@ -379,8 +373,31 @@ function drawClouds(time, front) {
   ctx.globalAlpha = 1;
 }
 
+// Tumbling down after the last slip, then flat on the ground with stars around the head.
+function drawFall({ x, up, fall }, look, aura, time) {
+  const down = fall.t === 1;
+  const tall = look.stand.length, middle = down ? 6 : tall / 2; // how high the body's middle is
+  x = Math.round(x);
+  const y = screenY(up);
+  glow(ctx, x, y - 9, 26, aura, 0.5);
+  ctx.save();
+  ctx.translate(x, y - Math.round(middle));
+  ctx.rotate(Math.floor(fall.t * 9) * Math.PI / 2); // only quarter turns, so the pixels stay sharp
+  drawClimber(ctx, look, 0, Math.round(tall / 2), time, false, down ? 0 : 1);
+  ctx.restore();
+  if (!down) return;
+  for (let i = 0; i < 3; i++) {
+    const angle = time / 260 + i * Math.PI * 2 / 3;
+    const starX = Math.round(x + tall / 2 - 4 + Math.cos(angle) * 10), starY = Math.round(y - 20 + Math.sin(angle) * 3);
+    ctx.fillStyle = '#ffd75e';
+    ctx.fillRect(starX - 1, starY, 3, 1);
+    ctx.fillRect(starX, starY - 1, 1, 3);
+  }
+}
+
 // Draws you or the rival, with the jump or landing they are in the middle of.
 function drawFigure(who, look, aura, time) {
+  if (who.fall?.t > 0) { drawFall(who, look, aura, time); return; }
   const { jump, landing } = who;
   const x = Math.round(who.x), y = screenY(who.up);
   if (jump) drawPerch(jump.to, clamp(jump.age / 0.4, 0, 1));
@@ -423,7 +440,10 @@ function drawFigure(who, look, aura, time) {
       ctx.rect(0, 0, W, y + 1);
       ctx.clip();
     }
-    drawClimber(ctx, look, x + shake, y + Math.round(sunk * 36), time, flip, jump && !sunk ? 1 : 0, breathe);
+    // Skins with a `kneel` picture go down on one knee before take-off and after landing.
+    const kneels = look.kneel && (jump ? !jump.t : landing?.age < 0.6);
+    drawClimber(ctx, kneels ? { ...look, stand: look.kneel } : look, x + shake, y + Math.round(sunk * 36), time, flip,
+      jump && !sunk && !kneels ? 1 : 0, breathe);
     ctx.restore();
   }
   special(true);
@@ -438,6 +458,7 @@ function draw(time) {
   ctx.fillRect(0, 0, W, sky.height);
   ctx.restore();
 
+  ctx.globalAlpha = world.stars(camera);
   for (let i = 0; i < 110; i++) {
     const y = (hash(i, 90) * (H + 40) + camera * 0.12) % (H + 40) - 20;
     const twinkle = Math.sin(time / 700 + i * 2.4);
@@ -446,26 +467,25 @@ function draw(time) {
     ctx.fillRect(Math.floor(hash(i, 91) * W), Math.floor(y), i % 17 ? 1 : 2, i % 17 ? 1 : 2);
   }
 
-  ctx.drawImage(farTrees, 0, Math.round(footLine() + camera * 0.55 - 318));
+  ctx.globalAlpha = 1;
+
+  const farY = Math.round(footLine() + camera * world.farSpeed - 318);
+  ctx.drawImage(farTrees, 0, farY);
+  if (world.mist) {
+    ctx.fillStyle = world.mist;
+    ctx.fillRect(0, farY + farTrees.height, W, H);
+  }
   drawClouds(time, false);
 
   // The tree: paint any slice we have not needed before, then stamp it down.
   const topIndex = Math.floor((camera + footLine()) / CHUNK);
   const bottomIndex = Math.floor((camera - (H - footLine())) / CHUNK);
-  for (let i = Math.max(bottomIndex, -1); i <= topIndex; i++) {
-    if (!chunks.has(i)) chunks.set(i, paintChunk(i));
+  for (let i = Math.max(bottomIndex, -2); i <= topIndex; i++) {
+    if (!chunks.has(i)) chunks.set(i, world.paintChunk(i, CHUNK, W, endless));
     ctx.drawImage(chunks.get(i), 0, screenY((i + 1) * CHUNK));
   }
 
-  // Fireflies.
-  for (let i = 0; i < 26; i++) {
-    const x = hash(i, 100) * W + Math.sin(time / 1300 + i) * 14;
-    const y = (hash(i, 101) * H + camera * 0.9 + Math.cos(time / 1700 + i * 2) * 10) % H;
-    if (Math.sin(time / 500 + i * 1.7) < 0) continue;
-    ctx.fillStyle = i % 2 ? '#5ff0ff' : '#cf7bff';
-    ctx.fillRect(Math.round(x), Math.round(y), 1, 1);
-    glow(ctx, Math.round(x), Math.round(y), 5, i % 2 ? '#2a7fd0' : '#6527b0', 0.5);
-  }
+  world.drawLife(ctx, { W, H, camera, screenY }, time);
 
   // The trail: every answer grew a branch.
   for (const spot of trail) {
@@ -503,15 +523,16 @@ function draw(time) {
   // ones ready: one per frame, as high as the longest possible jump can reach.
   if (climber.jump) return;
   for (let i = topIndex + 1; i <= topIndex + 2; i++) {
-    if (!chunks.has(i)) { chunks.set(i, paintChunk(i)); break; }
+    if (!chunks.has(i)) { chunks.set(i, world.paintChunk(i, CHUNK, W, endless)); break; }
   }
 }
 
 // ---------- movement ----------
 
 const HOOK = 0.28, FLY = 0.85; // seconds to get ready, then to fly
+const OVERSHOOT = 46;          // how far above the branch a skin that `thuds` goes first, in art pixels
 // Moves someone along their jump. True when their feet reach the new branch.
-function fly(who, seconds) {
+function fly(who, seconds, look) {
   const { jump } = who;
   if (who.landing && (who.landing.age += seconds) > 1.6) who.landing = null;
   if (!jump) return false;
@@ -521,6 +542,10 @@ function fly(who, seconds) {
   const eased = 1 - (1 - t) ** 3; // quick start, soft landing
   who.up = mix(jump.from.up, jump.to.up, eased) + Math.sin(t * Math.PI) * 10;
   who.x = mix(jump.from.x, jump.to.x, eased) + Math.sin(t * Math.PI) * 16 * jump.to.side;
+  if (look.thuds) { // flies past the branch, then drops on it faster and faster
+    const rise = 1 - (1 - Math.min(1, t / CUT)) ** 3, drop = clamp((t - CUT) / (1 - CUT), 0, 1) ** 2;
+    who.up = mix(jump.from.up, jump.to.up + OVERSHOOT, rise) - OVERSHOOT * drop;
+  }
   return t === 1;
 }
 
@@ -534,14 +559,44 @@ function touchDown(who, look) {
   return spot;
 }
 
+const TEETER = 0.5, DROP = 1.3; // seconds of wobbling, then of falling
+const LONGEST_DROP = 1400;      // art pixels
+// Moves the climber down their fall, until they hit the ground.
+function tumble(seconds) {
+  const { fall } = climber;
+  if (!fall || fall.t === 1) return;
+  fall.age += seconds;
+  const t = fall.t = clamp((fall.age - TEETER) / DROP, 0, 1);
+  if (!t) return;
+  // From very high up, the middle of the fall is skipped. They are too fast by then to notice.
+  const drop = Math.min(fall.from.up, LONGEST_DROP);
+  climber.up = (t < 0.5 ? fall.from.up : drop) - drop * t * t + Math.sin(t * Math.PI) * 24;
+  climber.x = mix(fall.from.x, trail[0].x, t);
+  if (t < 1) return;
+  climber.up = 0;
+  fall.onGround?.();
+  if (calm.matches) return;
+  for (let i = 0; i < 40; i++) { // a puff of dust
+    leaves.push({
+      x: climber.x + (Math.random() - 0.5) * 24, up: 1, age: 0.4, size: i % 3 ? 2 : 3, color: world.cloud[2 + i % 4],
+      vx: (Math.random() - 0.5) * 130, vy: 10 + Math.random() * 35,
+    });
+  }
+}
+
 let lastTime = 0;
 function frame(time) {
   const seconds = Math.min(0.05, (time - lastTime) / 1000); // seconds since the last frame
   lastTime = time;
 
-  if (fly(climber, seconds)) land();
-  if (ghost && fly(ghost, seconds)) touchDown(ghost, rivalSkin);
+  // While the box is between two sizes `floorTop` gives null, and everything stays where it was.
+  const top = floorTop?.() ?? null;
+  if (top !== null) foot = Math.max(30, Math.round(top * H / canvas.clientHeight));
+
+  if (fly(climber, seconds, skin)) land();
+  if (ghost && fly(ghost, seconds, rivalSkin)) touchDown(ghost, rivalSkin);
   climber.slip = Math.max(0, climber.slip - seconds);
+  tumble(seconds);
 
   // A colored trail streams behind the climber on the way up.
   if (climber.jump?.hook === 1 && !calm.matches) {
@@ -579,12 +634,19 @@ function frame(time) {
   rings = rings.filter((ring) => ring.age < 0.8);
 
   camera = calm.matches ? climber.up : mix(camera, climber.up, 1 - Math.exp(-seconds * 6));
-  // A big landing shakes the screen for a moment.
-  const jolt = show ? Math.max(0, 0.4 - show.age) * show.level * 4 : 0;
+  if (climber.fall?.t > 0) camera = clamp(camera, climber.up - 12, climber.up + 12); // keep up with a fall
+  // A big or heavy landing shakes the screen for a moment.
+  const jolt = show ? Math.max(0, 0.4 - show.age) * (show.level * 4 + (skin.thuds ? 14 : 0)) : 0;
   const steady = camera;
   camera += Math.sin(time / 14) * jolt;
   draw(calm.matches ? 0 : time);
   camera = steady;
+  if (before) {
+    ctx.globalAlpha = clamp(1 - before.age / 0.35, 0, 1);
+    ctx.drawImage(before.picture, 0, 0, W, H);
+    ctx.globalAlpha = 1;
+    if ((before.age += seconds) > 0.35) before = null;
+  }
   requestAnimationFrame(frame);
 }
 
@@ -635,10 +697,45 @@ export function skinPicture(look) {
   return picture;
 }
 
+// Remembers what is on screen, to fade it out over whatever comes next.
+function keepPicture() {
+  if (!lastTime || calm.matches) return;
+  before = { picture: makeCanvas(W, H), age: 0 };
+  before.picture.getContext('2d').drawImage(canvas, 0, 0);
+}
+
+// Changes the map. An id we don't know gives the tree.
+export function travelTo(id) {
+  const next = MAPS.find((map) => map.id === id) ?? TREE;
+  if (next !== world) {
+    keepPicture();
+    world = next;
+    chunks = new Map();
+    paintBackdrops();
+    for (const spot of [...trail, climber.jump?.to, ghost?.jump?.to]) {
+      if (spot?.perch) spot.perch = paintPerch(spot.side, spot.color, spot.up);
+    }
+  }
+  return world.id;
+}
+
+// What the part of the map is called where `zone` (a place in rules.ZONES) begins.
+export const zoneName = (zone) => world.zones[zone];
+
+// A small still picture of a map, for the Customize screen.
+export function mapPicture(map) {
+  const picture = makeCanvas(96, 64), pen = picture.getContext('2d');
+  pen.fillStyle = map.sky[2];
+  pen.fillRect(0, 0, 96, 64);
+  pen.drawImage(map.paintChunk(0, CHUNK, W, false), Math.round(48 - W / 2), -70);
+  return picture;
+}
+
 // Puts the climber back on the ground. In a duel the rival's climber stands there too.
 export function resetScene({ isEndless = false, hasRival = false } = {}) {
   if (isEndless !== endless) chunks = new Map(); // the two trees have different shapes
   endless = isEndless;
+  keepPicture();
   climber = { up: 0, x: Math.round(W / 2) - 4, side: -1, slip: 0 };
   trail = [{ up: 0, x: climber.x }];
   leaves = [];
@@ -649,9 +746,16 @@ export function resetScene({ isEndless = false, hasRival = false } = {}) {
   ghost = hasRival ? { up: 0, x: perchX(0, 1), side: 1 } : null;
 }
 
+// Puts the climber's feet on something on the page, like the menu's box, so it never hides them.
+// `top` returns where that is, in CSS pixels from the top of the screen. null: back to normal.
+export function standOn(top) {
+  floorTop = top;
+  foot = null;
+}
+
 // Starts a jump to the branch at `up`.
 function leapTo(who, up, side, color, more) {
-  const to = { up, side, x: perchX(up, side), color, perch: paintPerch(side, color), ...more };
+  const to = { up, side, x: perchX(up, side), color, perch: paintPerch(side, color, up), ...more };
   who.jump = { from: { up: who.up, x: who.x }, to, age: 0, hook: 0, t: 0, flip: to.x < who.x };
 }
 
@@ -674,6 +778,14 @@ export function climbTo(totalMetres, level, onLand) {
 
 // A miss: the climber wobbles but stays where they are.
 export function slip() { climber.slip = 0.5; }
+
+// The last slip: the climber wobbles, then falls all the way down. onGround runs when they hit it.
+export function fall(onGround) {
+  if (climber.jump) land();
+  slip();
+  climber.fall = { age: 0, t: 0, from: { up: climber.up, x: climber.x }, onGround };
+  if (calm.matches) tumble(TEETER + DROP); // straight to the ground
+}
 
 resize();
 resetScene();
