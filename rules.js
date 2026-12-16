@@ -3,34 +3,52 @@
 // test (see rules.test.js). Each one takes values in and hands a value back.
 
 export const ROUNDS = 7;             // prompts in a daily climb or a duel
-export const SECONDS = 20;           // time to answer each prompt
+export const SECONDS = 25;           // time to answer each prompt (duel_state in duels.sql uses it too)
+export const FULL_TREE_BONUS = 600;  // extra metres for lighting all 26 letters
 
-// Endless gets quicker: one second less every 3 prompts, but never under 10.
+// Endless gets quicker: one second less every 3 prompts, but never under 12.
 export const secondsFor = (mode, turn) =>
-  (mode === 'endless' ? Math.max(10, SECONDS - Math.floor(turn / 3)) : SECONDS);
+  (mode === 'endless' ? Math.max(12, SECONDS - Math.floor(turn / 3)) : SECONDS);
 
-export const VINE_BONUS = 250;       // extra metres for a Vine Link
-const VIRTUAL_PLAYERS = 300;         // how many pretend players the seed weights stand for
+// THE BIG IDEA: your tree has 26 leaves, one for each letter. An answer lights the
+// letters it is spelled with, and only letters that were still dark lift you up.
+// Letters that are harder to find in words are worth more. The four rarities come from counting
+// our own answers: each rainbow letter is in under 4% of them, and each gold one in 7 to 15%.
+export const ALPHABET = 'abcdefghijklmnopqrstuvwxyz';
+export function letterValue(letter) {
+  if ('jqxz'.includes(letter)) return 500;     // rainbow
+  if ('fkvwy'.includes(letter)) return 300;    // gold
+  if ('bcdghmp'.includes(letter)) return 200;  // blue
+  return 100;                                  // white
+}
 
-// Rarity tiers, most common first. `over` is the share of players an answer must
-// beat to land in that tier (0.2 means 20%).
-export const TIERS = [
-  { name: 'Root',              over: 0.20,  points: 10,  color: '#7f8ce0' },
-  { name: 'Sapling',           over: 0.10,  points: 25,  color: '#5aa0ff' },
-  { name: 'Branch',            over: 0.05,  points: 45,  color: '#4be0ff' },
-  { name: 'Canopy',            over: 0.02,  points: 65,  color: '#b08cff' },
-  { name: 'Starleaf',          over: 0.005, points: 85,  color: '#f08bff' },
-  { name: 'Seed of Knowledge', over: -1,    points: 100, color: '#fff1a8' },
+// Which letters of `text` are still dark? Each letter counts once.
+// freshLetters('banana', 'a') -> 'bn'
+export const freshLetters = (text, lit) =>
+  [...new Set(text)].filter((c) => ALPHABET.includes(c) && !lit.includes(c)).join('');
+
+export const metresFor = (letters) => [...letters].reduce((sum, c) => sum + letterValue(c), 0);
+
+// How big a climb was, from 0 (small) to 5 (huge). It picks the color and the fanfare.
+export const LEVELS = [
+  { from: 0, color: '#7f8ce0' },
+  { from: 200, color: '#5aa0ff' },
+  { from: 400, color: '#4be0ff' },
+  { from: 700, color: '#b08cff' },
+  { from: 1000, color: '#f08bff' },
+  { from: 1300, color: '#fff1a8' },
 ];
-
-export const tierFor = (share) => TIERS.find((tier) => share > tier.over);
+export const levelFor = (metres) => LEVELS.findLastIndex((level) => metres >= level.from);
 
 // "Normalizing" turns different ways of typing one thing into the same text:
 // "  The Mt. Fuji!" and "mt fuji" both become "mt fuji".
+// These letters are not a plain letter plus an accent, so each needs its own replacement.
+const PLAIN = { ø: 'o', ł: 'l', æ: 'ae', œ: 'oe', ß: 'ss', đ: 'd', ð: 'd', þ: 'th', ı: 'i' };
 export function normalize(text) {
   return text
     .normalize('NFD').replace(/[̀-ͯ]/g, '') // é -> e
     .toLowerCase()
+    .replace(/[øłæœßđðþı]/g, (c) => PLAIN[c]) // malmø -> malmo
     .replace(/['’.]/g, '')          // howl's -> howls
     .replace(/&/g, ' and ')
     .replace(/\+/g, ' plus ')       // c++ -> c plus plus
@@ -40,9 +58,11 @@ export function normalize(text) {
     .replace(/^(the|an|a) (?=.)/, '');
 }
 
-// Levenshtein distance: the fewest single-letter edits (add, remove or swap a letter)
-// that turn `a` into `b`. "girafe" -> "giraffe" is 1.
+// Edit distance: the fewest typing slips that turn `a` into `b`. A slip is adding,
+// removing or changing a letter, or swapping two neighbours. "girafe" -> "giraffe" is 1,
+// and so is "zues" -> "zeus".
 export function editDistance(a, b) {
+  let before = []; // the row before last, needed to spot swapped neighbours
   let row = Array.from({ length: b.length + 1 }, (_, i) => i);
   for (let i = 1; i <= a.length; i++) {
     const next = [i];
@@ -50,30 +70,45 @@ export function editDistance(a, b) {
       next[j] = Math.min(
         row[j] + 1,                                // remove a letter
         next[j - 1] + 1,                           // add a letter
-        row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1), // keep or swap a letter
+        row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1), // keep or change a letter
       );
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        next[j] = Math.min(next[j], before[j - 2] + 1); // two letters swapped
+      }
     }
+    before = row;
     row = next;
   }
   return row[b.length];
 }
 
+// Boils a word down to a "key", so small differences in writing don't matter:
+// "Sea Horses", "seahorse" and "the sea-horse" all become "seahorse".
+export const keyOf = (word) => word
+  .replace(/^(?:the|an?|some) (?=.)/, '')
+  .replace(/\b(?:and|n)\b/g, '')                         // "mac n cheese"
+  .replace(/ /g, '')
+  .replace(/ies$/, 'y')                                  // berries -> berry
+  .replace(/(?<=ss|sh|ch|x)es$|(?<=..[^s])s$/, '');      // foxes -> fox, dogs -> dog
+
 // Turns the compact text in prompts.json into objects the game can use.
-// Raw:    "3": "cougar|puma, hare"
-// Result: { name: 'cougar', spellings: ['cougar', 'puma'], share: 0.01 }, ...
-export function loadPrompts(raw) {
-  const prompts = raw.map((prompt) => {
-    const answers = Object.entries(prompt.seeds).flatMap(([weight, list]) =>
-      list.split(',').map((entry) => {
-        const names = entry.split('|').map((name) => name.trim());
-        return { name: names[0], spellings: [...new Set(names.map(normalize))], seed: Number(weight) };
-      }));
-    const total = answers.reduce((sum, answer) => sum + answer.seed, 0);
-    for (const answer of answers) answer.seed = (answer.seed / total) * VIRTUAL_PLAYERS;
-    const loaded = { id: prompt.id, category: prompt.category, text: prompt.text, nouns: prompt.nouns?.split(' ') ?? [], answers };
-    applyCounts(loaded, {}); // no real players yet
-    return loaded;
-  });
+// Raw:    "cougar|puma, hare"   (a comma separates answers, | separates names for one answer)
+// Result: { name: 'cougar', spellings: ['cougar', 'puma'] }, { name: 'hare', ... }
+// `extras` is extras.json: long researched lists of rarer answers, by prompt id. They count when
+// typed, but they are never shown as the best answer, because hardly anyone knows them.
+export function loadPrompts(raw, extras = {}) {
+  const prompts = raw.map((prompt) => ({
+    id: prompt.id,
+    text: prompt.text,
+    nouns: prompt.nouns?.split(' ') ?? [],
+    kinds: prompt.kinds ?? false, // true: "cherry pie" may count as just "pie"
+    extras: new Map((extras[prompt.id]?.split(',') ?? []).map((word) => [keyOf(word), word])),
+    mistakes: new Map(), // misspellings learned from players: 'dotson' -> 'dachshund'
+    answers: prompt.answers.split(',').map((entry) => {
+      const names = entry.split('|').map((name) => name.trim());
+      return { name: names[0], spellings: [...new Set(names.map(normalize))] };
+    }),
+  }));
 
   // Every spelling in the whole game. findAnswer uses it to tell a typo from a
   // different real word: "australia" must not be "corrected" to "austria".
@@ -81,30 +116,26 @@ export function loadPrompts(raw) {
   return { prompts, known };
 }
 
-// Works out every answer's share from the pretend players plus the real ones.
-// `counts` looks like { lion: 12, cheetah: 40 }.
-export function applyCounts(prompt, counts) {
-  const live = (answer) => counts[answer.name] ?? 0;
-  const total = prompt.answers.reduce((sum, answer) => sum + answer.seed + live(answer), 0);
-  for (const answer of prompt.answers) answer.share = (answer.seed + live(answer)) / total;
-  prompt.answers.sort((a, b) => b.share - a.share); // most popular first
-}
-
 // Adds answers that research confirmed after players kept typing them.
 // Each row looks like { prompt_id, guess, accepted_as }. accepted_as is either the guess
 // itself (a brand new answer) or the name of an answer we had under another spelling.
+// With a ~ in front, the guess is only a common misspelling: '~dachshund'. It isn't accepted
+// as an answer, but the game then knows what to suggest.
 export function learnAnswers({ prompts, known }, rows) {
   for (const { prompt_id, guess, accepted_as } of rows) {
     const prompt = prompts.find((p) => p.id === prompt_id);
     if (!prompt || prompt.answers.some((a) => a.spellings.includes(guess))) continue;
+    if (accepted_as.startsWith('~')) {
+      prompt.mistakes.set(guess, normalize(accepted_as));
+      continue;
+    }
     let answer = prompt.answers.find((a) => a.name === accepted_as);
     if (!answer) {
-      answer = { name: accepted_as, spellings: [], seed: 1 }; // one pretend player
+      answer = { name: accepted_as, spellings: [] };
       prompt.answers.push(answer);
     }
     answer.spellings.push(guess);
     known.add(guess);
-    applyCounts(prompt, {});
   }
 }
 
@@ -116,59 +147,205 @@ export function findAnswer(text, prompt, known) {
   if (hit) return hit;
   // "Nile River", "River Nile" and "Nile" are the same answer, so try again without
   // the prompt's own noun at either end.
-  const words = whole.split(' ');
-  if (words.length > 1 && prompt.nouns.includes(words.at(-1))) words.pop();
-  if (words.length > 1 && prompt.nouns.includes(words[0])) words.shift();
-  const short = words.join(' ');
+  const short = withoutNouns(whole, prompt);
   return short === whole ? null : matchWord(short, prompt, known);
 }
 
-function matchWord(guess, prompt, known) {
-  const exact = (word) => {
-    const answer = prompt.answers.find((a) => a.spellings.includes(word));
-    return answer && { answer, typed: word };
-  };
-  const hit = exact(guess) || exact(guess.replace(/s$/, '')) || exact(guess.replace(/es$/, ''));
-  if (hit) return hit;
-  if (known.has(guess)) return null; // a real answer, but to some other prompt
+function withoutNouns(text, prompt) {
+  const words = text.split(' ');
+  while (words.length > 1 && prompt.nouns.includes(words.at(-1))) words.pop();
+  while (words.length > 1 && prompt.nouns.includes(words[0])) words.shift();
+  return words.join(' ');
+}
 
-  // Longer words may contain more typos. Very short ones must be exact.
-  const allowed = guess.length >= 8 ? 2 : guess.length >= 5 ? 1 : 0;
+function matchWord(guess, prompt, known) {
+  const spelled = (test) => {
+    for (const answer of prompt.answers) {
+      const typed = answer.spellings.find(test);
+      if (typed) return { answer, typed };
+    }
+    return null;
+  };
+  const key = keyOf(guess);
+  const hit = spelled((s) => s === guess) || spelled((s) => keyOf(s) === key);
+  if (hit) return hit;
+  const extra = prompt.extras.get(key);
+  if (extra) return { answer: { name: extra, spellings: [extra] }, typed: extra };
+
+  // Longer words may contain more typos. Four-letter words may only have their letters
+  // in the wrong order, and shorter ones must be exact. A real answer to some other prompt is
+  // spelled right already, so it is never treated as a typo.
+  const allowed = known.has(guess) ? 0 : guess.length >= 8 ? 2 : guess.length >= 4 ? 1 : 0;
+  const sameLetters = (word) => [...word].sort().join('') === [...guess].sort().join('');
   let best = null;
-  let bestDistance = allowed + 1;
+  let bestScore = Infinity;
   for (const answer of prompt.answers) {
     for (const spelling of answer.spellings) {
-      if (spelling.length < 4) continue;
+      if (spelling.length < 4 || (guess.length === 4 && !sameLetters(spelling))) continue;
       const distance = editDistance(guess, spelling);
-      if (distance < bestDistance) {
-        bestDistance = distance;
+      if (distance > allowed) continue;
+      // Between two close words, the one that sounds right wins: "tiranosaurus" is one
+      // letter from "titanosaurus", but it was meant to be "tyrannosaurus".
+      const score = distance + 2 * editDistance(soundOf(guess), soundOf(spelling));
+      if (score < bestScore) {
+        bestScore = score;
         best = { answer, typed: spelling };
       }
     }
   }
+  if (best || !prompt.kinds) return best;
+
+  // "Cherry pie" is a kind of pie, so count the longest ending that is an answer. Only the
+  // letters of "pie" light up, so adding nonsense words in front gains nothing.
+  const words = guess.split(' ');
+  for (let i = 1; i < words.length; i++) {
+    const ending = keyOf(words.slice(i).join(' '));
+    const kind = ending.length > 2 && spelled((s) => keyOf(s) === ending);
+    if (kind) return kind;
+  }
+  return null;
+}
+
+// Is a wrong guess only part of an answer? Like "whale" when we need "killer whale".
+export function isPartOfAnswer(text, prompt) {
+  const guess = normalize(text);
+  return guess.length >= 4
+    && prompt.answers.some((a) => a.spellings.some((s) => ` ${s} `.includes(` ${guess} `)));
+}
+
+// ---------- "Did you mean ...?" ----------
+// People who can't spell a word usually write down what it SOUNDS like: "teradactle" for
+// "pterodactyl". So we compare sounds as well as letters.
+
+// Each rule is [letters to find, the sound they make]. They run from top to bottom, so the
+// order matters. Capital letters stand for sounds that need two letters: C = ch, S = sh.
+const SOUND_RULES = [
+  [/\b(?:p(?=[nst])|[kg](?=n)|w(?=r)|m(?=n))/g, ''], // silent starts: Pterodactyl, Knight, GNome, WRench
+  [/ph/g, 'f'],                    // PHoenix
+  [/ght/g, 't'],                   // niGHT
+  [/gh\b/g, ''],                   // PittsburGH aside, mostly silent: sleiGH
+  [/t?ch/g, 'C'],                  // waTCH, CHeese
+  [/sch|sh|(?<=.)[tsc]i(?=o|a)/g, 'S'], // SHark, CroaTIa, aSIa
+  [/sc(?=[eiy])/g, 's'],           // SCissors
+  [/c(?=[eiy])/g, 's'],            // Cereal
+  [/ck|c|qu?/g, 'k'],              // duCK, Cat, QUiche
+  [/x/g, 'ks'],                    // foX
+  [/z/g, 's'],                     // Zebra
+  [/dg(?=e)|g(?=[eiy])/g, 'j'],    // baDGEr, Giraffe
+  [/mb\b/g, 'm'],                  // laMB
+  [/le\b/g, 'al'],                 // turtLE sounds like "turtal"
+  [/(?<=[a-z])e\b/g, ''],          // a silent E at the end
+  [/h|(?<=[aeiou])w/g, ''],        // H is often silent: rHino, and so is the W in "yellow"
+  [/[aeiouy]+/g, 'a'],             // vowels get mixed up more than anything, so all are equal
+  [/ /g, ''],                      // "cockerspaniel"
+  [/(.)\1+/g, '$1'],               // double letters: zuCCHini, broCColi
+];
+export const soundOf = (word) =>
+  SOUND_RULES.reduce((text, [letters, sound]) => text.replace(letters, sound), word);
+
+// Words that are said so differently from how they're written that no rule can help.
+// Left: how players tend to write it. Right: the correct spelling.
+const MISTAKES = new Map(Object.entries({
+  yot: 'yacht', yat: 'yacht', yaught: 'yacht', chowawa: 'chihuahua', dotson: 'dachshund', doxin: 'dachshund',
+  dockson: 'dachshund', docksund: 'dachshund', daxon: 'dachshund', wooster: 'worcestershire',
+  worchester: 'worcestershire', wooshtershire: 'worcestershire', nyoki: 'gnocchi', noki: 'gnocchi',
+  nokie: 'gnocchi', yoki: 'gnocchi', keenwa: 'quinoa', kinwa: 'quinoa', kenwa: 'quinoa', fuh: 'pho',
+  yeero: 'gyro', yiro: 'gyro', torteeya: 'tortilla', tortia: 'tortilla', kesadia: 'quesadilla',
+  casadia: 'quesadilla', kasadiya: 'quesadilla', quasont: 'croissant', kwasont: 'croissant',
+  cwasont: 'croissant', keesh: 'quiche', kish: 'quiche', quish: 'quiche', sue: 'sioux', soo: 'sioux',
+  versigh: 'versailles', versai: 'versailles', vairsigh: 'versailles', versi: 'versailles', loov: 'louvre',
+  demoyn: 'des moines', 'de moin': 'des moines', demoine: 'des moines', toosan: 'tucson',
+  'san hosay': 'san jose', 'san hozay': 'san jose', albakirky: 'albuquerque', alberkerkey: 'albuquerque',
+  jabooty: 'djibouti', showpan: 'chopin', 'show pan': 'chopin', bok: 'bach', vorjak: 'dvorak', daygah: 'degas',
+  dayga: 'degas', monay: 'monet', manay: 'manet', renwah: 'renoir', sayzan: 'cezanne', daycart: 'descartes',
+  dekart: 'descartes', decart: 'descartes', balay: 'ballet', beray: 'beret', buray: 'beret', fyusha: 'fuchsia',
+  pershoot: 'prosciutto', fokasha: 'focaccia', asaiee: 'acai', asighee: 'acai', grooyair: 'gruyere',
+  porsha: 'porsche', jivonshee: 'givenchy', youkalaylee: 'ukulele', yukalaylee: 'ukulele', oorugwhy: 'uruguay',
+  shyann: 'cheyenne', shian: 'cheyenne', shampain: 'champagne', dakaree: 'daiquiri', dackery: 'daiquiri',
+  dackeree: 'daiquiri', hala: 'challah', leprikon: 'leprechaun', shoobert: 'schubert', azma: 'asthma',
+  shitsofrenia: 'schizophrenia', skitsofrenia: 'schizophrenia', skitzo: 'schizophrenia', tung: 'tongue',
+  tounge: 'tongue', coljet: 'courgette', beegle: 'bagel', baygull: 'bagel', 'rooster sauce': 'sriracha',
+  pewjo: 'peugeot', pujo: 'peugeot', poojo: 'peugeot', pooshow: 'peugeot', perjo: 'peugeot', renno: 'renault',
+  owdy: 'audi', wuster: 'worcester', tems: 'thames', temz: 'thames', yangsee: 'yangtze',
+  checkia: 'czech republic', lao: 'laos', wahaka: 'oaxaca', ocopy: 'okapi', 'la zanya': 'lasagna',
+  fetuchini: 'fettuccine', rockfor: 'roquefort', mutzadell: 'mozzarella', oberjean: 'aubergine',
+  roogala: 'arugula', sooflay: 'souffle', suflay: 'souffle', booyabase: 'bouillabaisse',
+  bouyabase: 'bouillabaisse', borsh: 'borscht', benyay: 'beignet', konyak: 'cognac', genis: 'guinness',
+  'la kroy': 'la croix', goochi: 'gucci', goochy: 'gucci', shaomi: 'xiaomi', anenome: 'anemone', kyuri: 'curie',
+  sikey: 'psyche', sykee: 'psyche', seezer: 'caesar', sezar: 'caesar', ayafyatlayokull: 'eyjafjallajokull',
+  foogie: 'fuji', looj: 'luge', loozh: 'luge', simbles: 'cymbals', simble: 'cymbal', shofer: 'chauffeur',
+  showfer: 'chauffeur', shofur: 'chauffeur', purgery: 'perjury', mov: 'mauve', bayj: 'beige', oker: 'ochre',
+  oaker: 'ochre', safire: 'sapphire', saffire: 'sapphire', kwarts: 'quartz',
+}));
+
+// The answer a wrong guess was probably meant to be, or null if nothing is close enough.
+// suggest('teradactle', ...) -> 'pterodactyl'
+export function suggest(text, prompt, known) {
+  const guess = withoutNouns(normalize(text), prompt);
+  if (guess.length < 3) return null;
+  const spellings = [...prompt.answers.flatMap((a) => a.spellings), ...prompt.extras.values()];
+
+  // First the mistakes we know: ones learned from players, then the list above.
+  const meant = prompt.mistakes.get(guess) ?? MISTAKES.get(guess);
+  if (spellings.includes(meant)) return meant;
+
+  // Then whichever answer looks and sounds most alike.
+  const sound = soundOf(guess);
+  let best = null;
+  let bestScore = 0.3; // 0 is a perfect match, 1 is nothing alike. Above 0.3 is too much of a stretch.
+  for (const spelling of spellings) {
+    // Tiny words resemble everything, and an answer like "1984" has no letters to light.
+    if (spelling.length < 4 || !freshLetters(spelling, '')) continue;
+    const target = soundOf(spelling);
+    // A real answer from another prompt is usually just wrong here, not misspelled. Only
+    // suggest something if it sounds the same: "columbia" (a city) for "colombia".
+    if (known.has(guess) && sound !== target) continue;
+    const letterSlips = editDistance(guess, spelling) / Math.max(guess.length, spelling.length);
+    const soundSlips = editDistance(sound, target) / Math.max(sound.length, target.length);
+    const score = (letterSlips + soundSlips) / 2;
+    if (score < bestScore) [best, bestScore] = [spelling, score];
+  }
   return best;
 }
 
-// VINE LINK: an answer starting with the last letter of your previous answer.
-// "lion" -> next answer should start with N.
-export const vineLetter = (typed) => typed.replace(/[^a-z]/g, '').slice(-1);
-export const isLinked = (letter, typed) => Boolean(letter) && typed.startsWith(letter);
-
-// Scores one turn. `letter` is the vine letter left by the previous answer ('' if none).
-export function scoreTurn(text, prompt, known, letter) {
+// Scores one turn. `lit` holds the letters this player has already lit, like 'aelnost'.
+// The letters come from the spelling we matched, so a typo can't light extra ones.
+export function scoreTurn(text, prompt, known, lit) {
   const found = findAnswer(text, prompt, known);
-  if (!found) return { prompt: prompt.text, answer: null, metres: 0, linked: false, letter: '' };
-  const tier = tierFor(found.answer.share);
-  const linked = isLinked(letter, found.typed);
+  if (!found) return { prompt: prompt.text, answer: null, fresh: '', metres: 0, level: 0, full: false, lit };
+  const fresh = freshLetters(found.typed, lit);
+  const all = [...lit + fresh].sort().join('');
+  const full = all.length === ALPHABET.length;
+  const metres = metresFor(fresh) + (full ? FULL_TREE_BONUS : 0);
   return {
     prompt: prompt.text,
-    answer: found.answer.name,
-    share: found.answer.share,
-    tier: TIERS.indexOf(tier),
-    metres: tier.points * 10 + (linked ? VINE_BONUS : 0),
-    linked,
-    letter: vineLetter(found.typed),
+    answer: found.typed,
+    fresh,
+    metres,
+    level: full ? LEVELS.length - 1 : levelFor(metres), // a full tree gets the biggest show
+    full,
+    lit: full ? '' : all, // a full tree blooms, then starts over with dark leaves
   };
+}
+
+// Scores a whole list of answers in order, starting from a dark tree. Both players in a
+// duel run this on the same two lists with the same answer bank, so they agree on the score.
+export function scoreAll(answers, prompts, known) {
+  let lit = '', height = 0;
+  const results = answers.map((text, i) => {
+    const turn = scoreTurn(text, prompts[i % prompts.length], known, lit);
+    lit = turn.lit;
+    height += turn.metres;
+    return turn;
+  });
+  return { results, lit, height };
+}
+
+// The answer that would have climbed highest with these letters already lit.
+export function bestAnswer(prompt, lit) {
+  const value = (spelling) => metresFor(freshLetters(spelling, lit));
+  return prompt.answers.flatMap((a) => a.spellings)
+    .reduce((best, spelling) => (value(spelling) > value(best) ? spelling : best));
 }
 
 // A SEEDED random generator: the same seed text always gives the same "random" numbers.
@@ -194,50 +371,108 @@ export function shuffle(list, random) {
   return copy;
 }
 
+// The 7 prompts for a day. Every prompt draws a number made from the date and its own id, and
+// the lowest 7 win. So adding a prompt to the game rarely changes that day's climb, while
+// shuffling the whole list would change nearly all of it.
+export function dailyPrompts(prompts, date) {
+  const draw = new Map(prompts.map((p) => [p, seededRandom(`${date} ${p.id}`)()]));
+  return [...prompts].sort((a, b) => draw.get(a) - draw.get(b)).slice(0, ROUNDS);
+}
+
 // Today's date on the player's own clock, e.g. "2026-12-14".
 export function localDate(date = new Date()) {
   const pad = (n) => String(n).padStart(2, '0');
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
-// Duel codes skip letters and digits that look alike (I/1, O/0).
-const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-export const newDuelCode = () =>
-  Array.from({ length: 4 }, () => CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)]).join('');
+// Room codes are 4 letters without vowels, so they never spell a word.
+// Returns the tidied code, or null if it can't be one.
+export function parseRoomCode(text) {
+  const code = text.trim().toUpperCase();
+  return /^[BCDFGHJKLMNPQRSTVWXZ]{4}$/.test(code) ? code : null;
+}
 
-// "K7QX" is a fresh duel. "K7QX-4350" also carries the height a friend reached.
-export function parseDuelCode(text) {
-  const match = text.trim().toUpperCase().match(/^([A-HJ-NP-Z2-9]{4})(?:-(\d{1,4}))?$/);
-  return match && { code: match[1], rival: match[2] === undefined ? null : Number(match[2]) };
+// The prompts for a new endless climb: ones you haven't seen lately come first, in a random
+// order, and recent ones go to the back. So two games in a row never open the same way.
+export function endlessOrder(prompts, recentIds, random) {
+  const isRecent = (p) => recentIds.includes(p.id);
+  return [...shuffle(prompts.filter((p) => !isRecent(p)), random), ...shuffle(prompts.filter(isRecent), random)];
+}
+
+// PRACTICE CLIMBERS: made-up names that fill the empty spots on a leaderboard while few
+// people play. They carry `bot: true`, so the screen can mark them as not real players,
+// and they never go into the database. Every real player pushes one off the board.
+const BOT_NAMES = ['SapRunner', 'owlbert', 'Fernanda_V', 'TwigSnapper', 'quizzly_bear', 'Barkley', 'MossyPete',
+  'knotwise', 'VineSwinger', 'acorn_annie', 'LeafMeAlone', 'WillowByte', 'rootbeard', 'PineNutz',
+  'cedarcat', 'Juniper77', 'branchmgr', 'Lichen_It', 'treehugz', 'old_elm'];
+// High scores that strong players really reach (from simulated games). In endless there is a
+// jump after about 5,000 m, because lighting the whole tree pays a big bonus.
+const BOT_DAILY = [4700, 4400, 4200, 4000, 3800, 3600, 3300, 3000, 2700, 2300];
+const BOT_ENDLESS = [10700, 9400, 7800, 6900, 5100, 4800, 4600, 4300, 3900, 3400];
+
+// Tops a board up to 10 rows. `day` is the daily board's date, or null for endless. The
+// date is the random seed, so everyone sees the same practice climbers on the same day.
+export function fillBoard({ top, me }, day) {
+  if (top.length >= 10) return { top, me };
+  const random = seededRandom(`board ${day ?? 'endless'}`);
+  const taken = top.map((row) => row.name.toLowerCase());
+  const names = shuffle(BOT_NAMES, random).filter((name) => !taken.includes(name.toLowerCase()));
+  const bots = (day ? BOT_DAILY : BOT_ENDLESS).slice(0, 10 - top.length).map((height, i) => ({
+    name: names[i], bot: true, height: height + (day ? Math.floor(random() * 5) * 100 : 0),
+  }));
+  // Sorting keeps ties in order, so a real player beats a practice climber on the same height.
+  const rows = [...top, ...bots].sort((a, b) => b.height - a.height).map((row, i) => ({ ...row, rank: i + 1 }));
+  return { top: rows, me: me && rows.find((row) => !row.bot && row.name === me.name) };
+}
+
+// Leaderboard names: 3 to 16 letters, numbers or underscores, so nobody can copy a name
+// with look-alike symbols. Returns the tidied name, or null. The database checks it too.
+export function parseName(text) {
+  const name = text.trim();
+  return /^[A-Za-z0-9_]{3,16}$/.test(name) ? name : null;
 }
 
 // Named parts of the tree. `from` is the height in metres where each one begins.
 export const ZONES = [
   { from: 0, name: 'the roots' },
-  { from: 500, name: 'the old trunk' },
-  { from: 1600, name: 'the great branches' },
-  { from: 2900, name: 'the cloud line' },
-  { from: 4700, name: 'the starlit heights' },
-  { from: 5900, name: 'the glowing crown' },
-  { from: 8000, name: 'the treetop' },
+  { from: 400, name: 'the old trunk' },
+  { from: 1100, name: 'the great branches' },
+  { from: 2000, name: 'the cloud line' },
+  { from: 3200, name: 'the starlit heights' },
+  { from: 4000, name: 'the glowing crown' },
+  { from: 5400, name: 'the treetop' },
 ];
 // The endless tree has no crown, so its last zone is the starlit heights.
 export const zoneIndex = (height, endless) =>
   ZONES.slice(0, endless ? 5 : 7).findLastIndex((zone) => height >= zone.from);
 
-// Days in a row with a finished daily climb. `previous` is { count, date } or null.
+// Finished daily climbs, all together. Saves from before `total` existed only have the streak.
+export const climbsDone = (streak) => streak?.total ?? streak?.count ?? 0;
+
+// Days in a row with a finished daily climb (`count`), and all of them together (`total`).
+// `previous` is what this returned last time, or null.
 export function nextStreak(previous, today) {
   if (previous?.date === today) return previous;
   const [year, month, day] = today.split('-').map(Number);
   const yesterday = localDate(new Date(year, month - 1, day - 1));
-  return { count: previous?.date === yesterday ? previous.count + 1 : 1, date: today };
+  return {
+    count: previous?.date === yesterday ? previous.count + 1 : 1,
+    total: climbsDone(previous) + 1,
+    date: today,
+  };
 }
 
 // A result to post anywhere. It shows how you did without giving away any answers.
 const SQUARES = ['🟫', '🟩', '🟦', '🟪', '🌸', '🌟'];
 export function shareText(title, results, height) {
-  const squares = results.map((r) => (r.answer ? SQUARES[r.tier] : '⬛')).join('');
-  const links = results.filter((r) => r.linked).length;
-  const vines = links ? `, ${links} Vine Link${links > 1 ? 's' : ''}` : '';
-  return `${title}\n${height.toLocaleString('en-US')} m${vines}\n${squares}`;
+  const squares = results.map((r) => (r.answer ? SQUARES[r.level] : '⬛')).join('');
+  return `${title}\n${height.toLocaleString('en-US')} m, ${lettersLit(results)}\n${squares}`;
+}
+
+// "21 of 26 letters", or how many times the whole alphabet was finished.
+export function lettersLit(results) {
+  const trees = results.filter((r) => r.full).length;
+  const count = `${results.at(-1)?.lit.length ?? 0} of 26 letters`;
+  if (!trees) return count;
+  return `${trees} full ${trees > 1 ? 'trees' : 'tree'}${results.at(-1).lit ? ` and ${count}` : ''}`;
 }

@@ -13,6 +13,10 @@ Steps for Claude. Supabase project: `tree-of-knowledge` (`kejgysbcsbfqqiupbtom`)
    - Correct and new: `select review_guess('<prompt>', '<guess>', '<guess>', '<note>');`
    - Another spelling or name for an answer already in the bank:
      `select review_guess('<prompt>', '<guess>', '<that answer, exactly as in prompts.json>', '<note>');`
+   - A misspelling of an answer in the bank: put `~` before the correct spelling. The game
+     won't accept the misspelling, but will ask "Did you mean ...?". Use the correct spelling
+     exactly as in `prompts.json`:
+     `select review_guess('<prompt>', '<guess>', '~<correct spelling>', '<note>');`
    - Wrong: `select review_guess('<prompt>', '<guess>', null, '<note>');`
 5. Report the verdicts. Suggest, but don't make, a prompt rewording when several wrong
    guesses show that players misread it, and a new prompt when they point to a good one.

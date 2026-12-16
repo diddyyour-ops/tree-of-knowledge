@@ -3,7 +3,7 @@
   --ink: #000;
   --paper: #fff;
   --mist: #a9b1ea;   /* quieter text */
-  --sap: #5ff0ff;    /* glowing cyan: focus, vines, the timer */
+  --sap: #5ff0ff;    /* glowing cyan: focus, lit leaves, the timer */
   --scarf: #ff5c78;  /* warnings and misses */
   --edge: 4px;       /* thickness of every pixel border */
 }
@@ -57,7 +57,7 @@ body {
 }
 #height { font-size: 2.75rem; line-height: 1; white-space: nowrap; }
 #quit { margin-left: auto; margin-right: 6.75rem; }
-#sound { position: fixed; top: 1.2rem; right: 1rem; z-index: 1; text-shadow: 0 2px 0 #000, 2px 0 0 #000, -2px 0 0 #000, 0 -2px 0 #000; }
+#sound { position: fixed; top: 1.2rem; right: 1rem; z-index: 1; }
 
 /* New zone banner */
 #zone {
@@ -74,6 +74,37 @@ body {
 #zone.show { animation: zone 2.6s steps(12); }
 @keyframes zone { 0%, 100% { opacity: 0; } 15%, 75% { opacity: 1; } }
 
+/* The shout after a climb */
+#cheer {
+  position: fixed;
+  top: 25vh;
+  left: 0;
+  right: 0;
+  text-align: center;
+  font: 600 clamp(1.5rem, 5vmin, 2.75rem)/1 "Pixelify Sans", ui-monospace, monospace;
+  color: var(--glow);
+  /* Four dark copies make an outline, so the shout stays readable over the tree. */
+  text-shadow: 3px 0 #0a0820, -3px 0 #0a0820, 0 -3px #0a0820, 0 6px #0a0820, 0 0 28px var(--glow);
+  pointer-events: none;
+  opacity: 0;
+}
+#cheer b { display: block; font: 400 clamp(3rem, 11vmin, 6rem)/0.95 "Jersey 10", ui-monospace, monospace; }
+#cheer.show { animation: cheer 1.7s; }
+#cheer.level3, #cheer.level4, #cheer.level5 { font-size: clamp(2rem, 7vmin, 4rem); }
+#cheer.level4 b, #cheer.level5 b { font-size: clamp(4rem, 15vmin, 8.5rem); }
+#cheer.level4.show, #cheer.level5.show { animation: cheer 2.2s, rainbow 0.7s steps(7) 3; }
+@keyframes cheer {
+  0% { opacity: 0; transform: scale(0.3) rotate(-6deg); }
+  14% { opacity: 1; transform: scale(1.25) rotate(3deg); }
+  24% { transform: scale(0.95); }
+  32%, 75% { opacity: 1; transform: none; }
+  100% { opacity: 0; transform: translateY(-40px); }
+}
+@keyframes rainbow {
+  0% { color: #ff5c78; } 17% { color: #ffb84d; } 33% { color: #fff1a8; } 50% { color: #7dff9a; }
+  67% { color: #5ff0ff; } 83% { color: #dcc4ff; } 100% { color: #f08bff; }
+}
+
 /* Dialogue box. The four shadows sit outside each side but leave the corner
    squares empty, which gives the stepped corners of old RPG text boxes. */
 #box {
@@ -85,7 +116,8 @@ body {
   max-height: 62dvh;
   overflow-y: auto;
   scrollbar-color: #4a3aa3 #000;
-  padding: 1.25rem 1.5rem;
+  --pad: 1.25rem; /* space above and below the text */
+  padding: var(--pad) 1.5rem;
   background: var(--ink);
   box-shadow:
     0 calc(var(--edge) * -1) 0 var(--paper),
@@ -95,40 +127,61 @@ body {
 }
 #box > * + * { margin-top: 0.75rem; }
 #box h2 { font-size: 2.125rem; font-weight: 400; line-height: 1; text-wrap: balance; }
+/* A heading with a button in the right corner. It stays in view while the text scrolls. */
+.top {
+  position: sticky;
+  top: calc(var(--pad) * -1);
+  z-index: 3; /* above the glowing leaves */
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: calc(var(--pad) * -1);
+  padding: var(--pad) 0 0.25rem;
+  background: var(--ink);
+  box-shadow: -2px 0 0 var(--ink); /* hides the pixel edges of letters scrolling behind it */
+}
 .quiet { color: var(--mist); }
 .miss { color: var(--scarf); }
 
-/* Buttons look like RPG menu lines: a pointer appears beside the chosen one. */
+/* Buttons are raised blocks: a light top edge, a dark bottom edge and a drop below.
+   Pressing one pushes it down onto that drop. */
 button {
+  --face: #3a2d8f;
+  --light: #8a7bf0;
+  --dark: #1b1450;
   font: inherit;
-  color: inherit;
-  background: none;
+  line-height: 1.1;
+  color: var(--paper);
+  background: var(--face);
   border: 0;
-  padding: 0.35rem 0.5rem 0.35rem 1.75rem;
-  position: relative;
-  text-align: left;
+  padding: 0.55rem 1rem;
+  margin-bottom: var(--edge);
+  text-align: center;
   cursor: pointer;
+  box-shadow:
+    inset 0 3px 0 var(--light), inset 3px 0 0 var(--light),
+    inset 0 -3px 0 var(--dark), inset -3px 0 0 var(--dark),
+    0 var(--edge) 0 #0e0a30, 0 0 0 2px #0e0a30;
 }
-button::before {
-  content: "";
-  position: absolute;
-  left: 0.5rem;
-  top: 50%;
-  width: 12px;
-  height: 12px;
-  margin-top: -6px;
-  background: var(--sap);
-  clip-path: polygon(0 0, 33% 0, 33% 17%, 67% 17%, 67% 33%, 100% 33%, 100% 67%, 67% 67%, 67% 83%, 33% 83%, 33% 100%, 0 100%);
-  opacity: 0;
-}
-button:hover, button:focus-visible { color: var(--sap); }
-button:hover::before, button:focus::before { opacity: 1; }
-button:focus-visible { outline: 2px solid var(--sap); outline-offset: 0; }
+button.main { --face: #17799f; --light: #7ff6ff; --dark: #0b3f5c; }
+button:hover { filter: brightness(1.25); }
+button:active { transform: translateY(var(--edge)); }
+button:focus-visible { outline: 3px solid var(--paper); outline-offset: 3px; }
+button.small { padding: 0.3rem 0.7rem; font-size: 1.25rem; }
 
-.menu { display: grid; }
-.menu button { font-size: 1.875rem; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 1rem; }
-.menu small { font-size: 1.375rem; color: var(--mist); }
+.menu { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
+button small { display: block; font-size: 1.25rem; color: #d5dbff; }
+.menu button { font-size: 1.875rem; padding: 0.7rem 0.75rem; }
 .row { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; align-items: center; }
+
+/* Customize. The worn climber's button is the bright one. */
+.skins { display: grid; grid-template-columns: repeat(auto-fit, minmax(5.5rem, 1fr)); gap: 0.75rem; }
+.skins button { padding: 0.4rem 0.25rem 0.7rem; }
+.skins button[aria-pressed="true"] { --face: #17799f; --light: #7ff6ff; --dark: #0b3f5c; }
+.skins canvas { display: block; width: 100%; max-width: 144px; margin: 0 auto 0.4rem; image-rendering: pixelated; }
+.skins button:disabled { --face: #17133a; --light: #35277a; --dark: #0e0a30; cursor: not-allowed; filter: none; transform: none; }
+.skins button:disabled canvas { filter: grayscale(1) brightness(0.45); }
+.unlocked { color: #ffd75e; }
 
 /* Answer entry */
 label { display: block; }
@@ -146,23 +199,97 @@ input {
 }
 input:focus { outline: none; border-color: var(--sap); }
 
+/* Wrong guess: a popup just under the answer box. It fades, or closes when you type. */
+form { position: relative; }
+.popup {
+  position: absolute;
+  top: calc(100% + 0.5rem);
+  left: 0;
+  right: 0;
+  z-index: 1;
+  padding: 0.6rem 0.9rem;
+  background: #7d1636;
+  box-shadow: inset 0 0 0 var(--edge) var(--scarf), 0 var(--edge) 0 #0e0a30;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  animation: popup 2.5s forwards;
+}
+.popup.near { color: #1d1500; background: #ffd75e; box-shadow: inset 0 0 0 var(--edge) #c98a1e, 0 var(--edge) 0 #0e0a30; }
+/* "Did you mean ...?" stays until you take it or type again, because it has a button. */
+.popup.offer { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; animation: none; pointer-events: auto; }
+.popup.offer p { flex: 1 1 9rem; margin: 0; }
+@keyframes popup {
+  0%, 8%, 16% { transform: translateX(-6px); }
+  4%, 12% { transform: translateX(6px); }
+  20%, 85% { transform: none; opacity: 1; }
+  100% { opacity: 0; }
+}
+
 /* Timer: a bar that loses one chunk each second. */
 .timer { display: flex; gap: 3px; height: 10px; }
 .timer i { flex: 1; background: var(--sap); }
 .timer i.gone { background: #241b57; }
 .timer.low i:not(.gone) { background: var(--scarf); }
 
-/* Vine letter tile */
-.vine { display: flex; align-items: center; gap: 0.6rem; }
-.letter {
-  flex: none;
-  width: 2rem;
-  line-height: 2rem;
+/* The 26 leaves. Dark ones keep bright letters, because those are the ones you need. */
+.leaves { display: grid; grid-template-columns: repeat(13, 1fr); gap: 4px; }
+.leaf {
   text-align: center;
-  font-size: 1.75rem;
-  color: #04122a;
-  background: var(--sap);
+  line-height: 1.75rem;
+  background: #17133a;
+  box-shadow: inset 0 0 0 2px #35277a;
 }
+.v100 { color: var(--paper); }
+.v200 { color: #6fb4ff; }
+.v300 { color: #ffd75e; }
+/* Rainbow letters, the rarest. A gradient whose colors start and stop at the same spot has hard
+   edges, so it looks like pixel art. */
+.v500 {
+  --rainbow: linear-gradient(90deg, #ff5c78 0 16.6%, #ffb84d 0 33.3%, #fff1a8 0 50%, #7dff9a 0 66.6%, #5ff0ff 0 83.3%, #f08bff 0);
+  color: #f08bff;
+  animation: rainbow 3s linear infinite alternate;
+}
+.leaf.v500 { background: var(--rainbow) bottom / 100% 4px no-repeat, #17133a; }
+/* In the explanation under the leaves, the words themselves are filled with the rainbow. */
+.key .v500 { background: var(--rainbow); background-clip: text; -webkit-background-clip: text; color: transparent; animation: none; }
+.leaf.lit { color: #04122a; background: var(--sap); box-shadow: inset 0 -4px 0 #2a9fd0; }
+.leaf.lit.v300 { background: #ffd75e; box-shadow: inset 0 -4px 0 #c98a1e; }
+.leaf.lit.v500 { background: var(--rainbow) 0 0 / 36px 100%; box-shadow: inset 0 -4px 0 #0004; animation: slide 2.4s linear infinite; }
+.leaf.lit.v500.fresh { animation: pop 0.6s backwards, slide 2.4s linear infinite; }
+@keyframes slide { to { background-position: 36px 0; } }
+.leaf.maybe, .leaf.v500.maybe { box-shadow: inset 0 0 0 2px var(--sap); background: #1d4a78; }
+/* A new leaf leaps up in a flash of color, then settles. */
+.leaf.fresh { position: relative; animation: pop 0.6s backwards; }
+@keyframes pop {
+  0% { transform: scale(0.2); background: #17133a; }
+  35% { transform: translateY(-10px) scale(1.5); background: #fff; box-shadow: 0 0 0 3px #f08bff, 0 0 22px 6px #f08bff; z-index: 2; }
+  65% { transform: translateY(0) scale(0.92); box-shadow: 0 0 0 3px #7dff9a, 0 0 14px 3px #7dff9a; }
+}
+.key { display: flex; flex-wrap: wrap; gap: 0 1.25rem; font-size: 1.25rem; }
+
+/* Duels */
+.rival { color: #cf7bff; }
+.rival:empty { display: none; }
+.count { font-size: 5rem; line-height: 1; color: var(--sap); }
+.versus { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
+.versus section { padding: 0.6rem 0.75rem; background: #100e2b; border-top: var(--edge) solid var(--scarf); overflow-wrap: anywhere; }
+.versus .them { border-color: #cf7bff; }
+.versus h3 { font-size: 1.25rem; font-weight: 400; color: var(--mist); }
+.said { font-size: 1.75rem; line-height: 1.05; }
+.results.duel li { grid-template-columns: 1fr 1fr; }
+
+/* Leaderboards */
+.board { list-style: none; padding: 0; }
+.board li {
+  display: grid;
+  grid-template-columns: 2.5rem 1fr auto;
+  gap: 0 0.75rem;
+  padding: 0.3rem 0.5rem;
+  border-top: 2px solid #241b57;
+}
+.board .mine { background: #1d4a78; }
+.rank { color: var(--mist); }
+.r1 { color: #ffd75e; } .r2 { color: #dfe6ff; } .r3 { color: #ffa066; }
 
 /* Results. The box stays low so the climber can be seen above it. */
 #box:has(.results) { max-height: 42dvh; }
@@ -175,15 +302,40 @@ input:focus { outline: none; border-color: var(--sap); }
   border-top: 2px solid #241b57;
 }
 .results span:first-child { overflow-wrap: anywhere; }
-.results .quiet { grid-column: 1 / -1; font-size: 1.25rem; }
+#box .results .quiet { grid-column: 1 / -1; font-size: 1.25rem; }
+/* An iPhone keyboard is open (main.js measures it). The box sits on top of it, and leaves room
+   for the height above, except when a sideways phone has no room to spare. */
+.keyboard #box {
+  bottom: calc(var(--covered) + var(--edge) + 0.25rem);
+  max-height: max(var(--seen) - 6rem, min(14rem, var(--seen) - 1rem));
+}
+.keyboard #sound { z-index: auto; } /* behind the box, if a small phone makes them meet */
+@media (max-height: 450px) { /* sideways: squeeze in the question, the clock and the answer */
+  .keyboard #box { --pad: 0.35rem; }
+  .keyboard #box > * + * { margin-top: 0.35rem; }
+  .keyboard #box h2 { font-size: 1.5rem; }
+  .keyboard .popup { top: auto; bottom: calc(100% + 0.25rem); padding: 0.35rem 0.6rem; }
+  .keyboard .popup small { display: none; }
+}
 .code { font-size: 2.25rem; letter-spacing: 0.08em; color: var(--sap); user-select: all; }
 
 @media (max-width: 600px) {
-  #box { padding: 1rem; width: calc(100% - 1.5rem); bottom: calc(var(--edge) + 0.75rem); }
+  #box { --pad: 1rem; padding: var(--pad); width: calc(100% - 1.5rem); bottom: calc(var(--edge) + 0.75rem); }
   #box h2 { font-size: 1.75rem; }
   /* Progress moves under the height, so the buttons keep their room. */
   #hud { display: grid; grid-template-columns: 1fr auto; gap: 0; padding: 1rem 0.75rem; }
   #height { font-size: 2.25rem; }
   #progress { grid-row: 2; }
   #sound { right: 0.5rem; }
+  .menu { gap: 0.6rem; }
+  .menu button { font-size: 1.625rem; padding: 0.55rem 0.4rem; }
+  button small { font-size: 1.125rem; }
+  .leaves { gap: 3px; }
+  .leaf { line-height: 1.5rem; font-size: 1.375rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .leaf.fresh, .v500, .leaf.lit.v500, .leaf.lit.v500.fresh { animation: none; }
+  #cheer.show { animation: zone 1.7s steps(4) !important; }
+  .popup { animation-timing-function: step-end; transform: none !important; }
 }

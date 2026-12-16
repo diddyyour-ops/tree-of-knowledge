@@ -4,13 +4,14 @@
 import * as rules from './rules.js';
 import * as art from './art.js';
 import * as sound from './sound.js';
-import { fetchCounts, fetchLearned, recordAnswer, recordWrong } from './counts.js';
+import * as db from './database.js';
 
 const $ = (id) => document.getElementById(id);
 const box = $('box');
 
 let bank;          // { prompts, known } from prompts.json
 let run = null;    // the climb in progress, or null
+let duel = null;   // the live duel in progress, or null
 let ticking = 0;   // the timer's interval id, so it can be stopped
 
 // ---------- helpers ----------
@@ -22,8 +23,10 @@ function el(tag, props, ...children) {
   node.append(...children.filter((child) => child !== null));
   return node;
 }
-const button = (label, action, note) =>
-  el('button', { type: 'button', onclick: () => { sound.click(); action(); } }, label, note ? el('small', {}, note) : null);
+const button = (label, action, { note, className = '' } = {}) =>
+  el('button', { type: 'button', className, onclick: () => { sound.click(); action(); } },
+    label, note ? el('small', {}, note) : null);
+const main = { className: 'main' }; // the button most players want next
 
 // Replaces what is in the dialogue box.
 function show(...children) {
@@ -32,15 +35,15 @@ function show(...children) {
 }
 
 const metres = (n) => `${n.toLocaleString()} m`;
-const percent = (share) => (share < 0.01 ? 'Under 1%' : `About ${Math.round(share * 100)}%`);
 
-// localStorage is a small notebook the browser keeps for this site.
-// Reading can fail (private windows, damaged data), so fall back to a default.
-function load(key, fallback) {
-  try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; }
+// localStorage is a small notebook the browser keeps for this site. sessionStorage is the same,
+// but it is thrown away when the tab closes. Some privacy settings make even touching them an
+// error, so both are only ever used in here, where a failure falls back to a default.
+function load(key, fallback, notebook = 'localStorage') {
+  try { return JSON.parse(window[notebook].getItem(key)) ?? fallback; } catch { return fallback; }
 }
-function save(key, value) {
-  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* play on without saving */ }
+function save(key, value, notebook = 'localStorage') {
+  try { window[notebook].setItem(key, JSON.stringify(value)); } catch { /* play on without saving */ }
 }
 
 // Copies text and says so on the button that was pressed.
@@ -50,90 +53,250 @@ function copyButton(label, text) {
       await navigator.clipboard.writeText(text);
       copy.textContent = 'Copied';
     } catch {
-      copy.textContent = 'Copying is blocked here';
+      copy.textContent = 'Copying is blocked';
     }
   });
   return copy;
 }
 
+// The 26 leaves. Lit letters glow, and `fresh` ones pop because they were just lit.
+function leafBoard(lit, fresh = '') {
+  const board = el('div', { className: 'leaves', role: 'img' });
+  board.ariaLabel = `${lit.length} of 26 letters lit${lit ? `: ${[...lit].join(' ')}` : ''}`;
+  let popped = 0;
+  for (const letter of rules.ALPHABET) {
+    const isFresh = lit.includes(letter) && fresh.includes(letter);
+    const state = isFresh ? 'lit fresh' : lit.includes(letter) ? 'lit' : '';
+    const leaf = el('span', { className: `leaf v${rules.letterValue(letter)} ${state}` }, letter.toUpperCase());
+    if (isFresh) leaf.style.animationDelay = `${popped++ * 70}ms`; // they light up one after another
+    board.append(leaf);
+  }
+  return board;
+}
+const leafKey = () => el('p', { className: 'key' },
+  el('span', { className: 'v100' }, 'White 100 m'), el('span', { className: 'v200' }, 'Blue 200 m'),
+  el('span', { className: 'v300' }, 'Gold 300 m'), el('span', { className: 'v500' }, 'Rainbow 500 m'));
+
+const letters = (text) => [...text].map((c) => c.toUpperCase()).join(' ');
+const countLetters = (n) => `${n} new ${n === 1 ? 'letter' : 'letters'}`;
+
 // ---------- menu ----------
 
 function showMenu() {
   clearInterval(ticking);
+  leaveDuel();
   run = null;
   art.resetScene();
   $('title').hidden = false;
   $('hud').hidden = true;
 
-  const daily = load('tok-daily', null);
+  const daily = load('tok-alphabet-daily', null);
   const today = daily?.date === rules.localDate();
   const streak = load('tok-streak', null);
   const days = streak?.date === rules.localDate() && streak.count > 1 ? `, ${streak.count} days in a row` : '';
-  let dailyNote = 'Same 7 prompts for everyone';
+  let dailyNote = 'The same 7 prompts for everyone';
   if (today) dailyNote = daily.run.done ? `Done today: ${metres(daily.run.height)}${days}` : 'Carry on where you left off';
-  const best = load('tok-best', 0);
+  const best = load('tok-alphabet-best', 0);
   show(
-    el('p', {}, 'Name something that fits the prompt. The fewer people who would say it, the higher you climb.'),
+    el('p', {}, 'Every answer lights its letters on the tree, and only new letters lift you. Can you light all 26?'),
     el('nav', { className: 'menu' },
-      button('Daily climb', () => (today ? reopen(daily.run) : startDaily()), dailyNote),
-      button('Endless climb', startEndless, best ? `Best: ${metres(best)}` : 'Three misses and it ends. It gets faster'),
-      button('Friend duel', showDuel, 'Same prompts, compare heights'),
-      button('How to play', showHelp)),
+      button('Daily climb', () => (today ? reopen(daily.run) : startDaily()), { note: dailyNote, ...main }),
+      button('Live duel', showDuel, { note: 'Race a friend in real time' }),
+      button('Endless climb', startEndless, { note: best ? `Best: ${metres(best)}` : 'Three slips and it ends' }),
+      button('Leaderboard', showLeaderboard, { note: player() ? `Climbing as ${player().name}` : 'See the top climbers' }),
+      button('Customize', showCustomize, { note: 'Choose your climber' }),
+      button('How to play', showHelp, { note: 'Learn it in a minute' })),
   );
+}
+
+// Puts on the saved skin, or the red scarf if it is still locked, and returns its id.
+// shortcut: climbs are counted in this browser only, so clearing its data locks the skins again
+// and a cheat could unlock them; count them in the database if skins ever cost something.
+const climbs = () => rules.climbsDone(load('tok-streak', null));
+function wornSkin() {
+  const saved = load('tok-skin', null);
+  return art.wearSkin(art.SKINS.find((skin) => skin.id === saved && skin.climbs <= climbs())?.id);
+}
+
+function showCustomize() {
+  const worn = wornSkin(), done = climbs();
+  const choices = art.SKINS.map((skin) => {
+    const locked = skin.climbs > done;
+    const choice = button(skin.name, () => {
+      save('tok-skin', skin.id);
+      art.wearSkin(skin.id);
+      for (const other of choices) other.ariaPressed = String(other === choice);
+    }, { note: locked ? `${done} of ${skin.climbs} daily climbs` : null });
+    choice.disabled = locked;
+    choice.prepend(art.skinPicture(skin));
+    choice.ariaPressed = String(skin.id === worn);
+    return choice;
+  });
+  show(
+    el('div', { className: 'top' }, el('h2', {}, 'Customize'), button('Back', showMenu, { className: 'main small' })),
+    el('p', {}, art.SKINS.some((skin) => skin.climbs > done)
+      ? 'Choose your climber. Finish daily climbs to unlock the rest.' : 'Choose your climber.'),
+    el('div', { className: 'skins' }, ...choices),
+  );
+  choices.find((choice) => choice.ariaPressed === 'true').focus({ preventScroll: true });
 }
 
 function showHelp() {
-  const back = button('Back', showMenu);
+  const back = button('Back', showMenu, { className: 'main small' });
   show(
-    el('h2', {}, 'How to play'),
-    el('p', {}, `You get ${rules.SECONDS} seconds and one answer per prompt. A wrong answer or an empty clock climbs nothing.`),
-    el('p', {}, 'Common answers climb 100 m. The rarest, a Seed of Knowledge, climbs 1,000 m.'),
-    el('p', {}, `Vine Link: start your answer with the last letter of your previous one and climb ${rules.VINE_BONUS} m extra. After “lion”, an answer starting with N links. A miss cuts the vine.`),
-    el('p', {}, 'Sure a rejected answer was right? Wrong answers that keep coming up get researched, and the correct ones are added.'),
-    back,
+    el('div', { className: 'top' }, el('h2', {}, 'How to play'), back),
+    el('p', {}, `Answer the prompt within ${rules.SECONDS} seconds. “Name an animal”: “fox” lights F, O and X.`),
+    leafBoard('fox', 'fox'),
+    leafKey(),
+    el('p', {}, 'A lit letter won’t lift you again, so the next answer needs different ones. Easy letters go first. Then you’re hunting for a true answer that has a Z in it.'),
+    el('p', {}, `Light all 26 and the tree blooms: ${rules.FULL_TREE_BONUS} m extra, and a fresh set of leaves.`),
+    el('p', {}, 'Not sure how to spell it? Type what it sounds like and the tree will suggest the word. Wrong guess? Keep trying until the clock runs out. Your first right answer counts. No right answer in time is a miss, and in an endless climb an answer with no new letters is one too.'),
+    el('p', { className: 'quiet' }, 'Sure a rejected answer was right? Wrong answers that keep coming up get researched, and the correct ones are added.'),
   );
-  back.focus();
+  back.focus({ preventScroll: true });
 }
 
-function showDuel() {
-  const input = el('input', { id: 'code', maxLength: 9, autocomplete: 'off', placeholder: 'K7QX-4350' });
+// ---------- leaderboards ----------
+
+// Your { name, ticket }, or null if you haven't joined. Without one, no score is ever sent.
+// The ticket is the secret that proves the name is yours, so it never shows on screen.
+const player = () => load('tok-player', null);
+
+// Asks for a name the first time, then goes straight to the choice of boards.
+function showLeaderboard() {
+  if (player()) { showBoards(); return; }
+  const input = el('input', { id: 'name', maxLength: 16, autocomplete: 'off', autocapitalize: 'off', spellcheck: false });
   const error = el('p', { className: 'miss', role: 'alert' });
-  const join = (event) => {
-    event.preventDefault(); // stop the browser from reloading the page
-    const duel = rules.parseDuelCode(input.value);
-    if (!duel) {
-      error.textContent = 'A duel code is 4 letters or digits, like K7QX or K7QX-4350. Check it and try again.';
-      return;
+  const problems = {
+    taken: 'Someone already has that name. Try another.',
+    rude: 'Everyone can see this name, so please pick a friendlier one.',
+    busy: 'The leaderboard is full right now.',
+  };
+  let waiting = false; // ignore double clicks while the database answers
+  const join = async (event) => {
+    event.preventDefault();
+    const name = rules.parseName(input.value);
+    if (!name) { error.textContent = 'Use 3 to 16 letters, numbers or underscores, with no spaces.'; return; }
+    if (waiting) return;
+    waiting = true;
+    error.textContent = '';
+    try {
+      const joined = await db.boardJoin(name);
+      if (joined.ticket) save('tok-player', { name, ticket: joined.ticket });
+      if (!error.isConnected) return; // the player moved on meanwhile
+      if (joined.ticket) showBoards();
+      else error.textContent = problems[joined.error];
+    } catch (problem) {
+      console.warn(problem);
+      error.textContent = 'The game couldn’t reach the leaderboard. Check your connection and try again.';
+    } finally {
+      waiting = false;
     }
-    // If you already climbed this duel, go straight to the comparison.
-    const mine = load('tok-duels', {})[duel.code];
-    if (mine) reopen({ ...mine, rival: duel.rival ?? mine.rival });
-    else startDuel(duel.code, duel.rival);
   };
   show(
-    el('h2', {}, 'Friend duel'),
-    el('p', {}, 'Start a new duel, climb, then send your friend the code you get at the end.'),
-    button('Start a new duel', () => startDuel(rules.newDuelCode(), null)),
+    el('h2', {}, 'Want a place on the leaderboard?'),
+    el('p', {}, 'Add a username and every daily and endless climb you finish is recorded. The best ones make the board.'),
     el('form', { onsubmit: join },
-      el('label', { htmlFor: 'code' }, 'Got a code from a friend?'),
-      el('div', { className: 'row' }, input, el('button', { type: 'submit' }, 'Use code'))),
+      el('label', { htmlFor: 'name' }, 'Username (everyone can see it)'),
+      el('div', { className: 'row' }, input, el('button', { type: 'submit', ...main }, 'Add my name'))),
     error,
+    el('div', { className: 'row' },
+      button('Just look, don’t record me', showBoards), button('Back', showMenu)),
+  );
+  input.focus();
+}
+
+function showBoards() {
+  const me = player();
+  show(
+    el('h2', {}, 'Leaderboard'),
+    el('p', {}, me ? `You’re climbing as ${me.name}. Your finished climbs are recorded.`
+      : 'You’re just looking, so your climbs aren’t recorded.'),
+    el('nav', { className: 'menu' },
+      button('Daily', () => showBoard(rules.localDate()), { note: 'Today’s prompts, new every day', ...main }),
+      button('Endless', () => showBoard(null), { note: 'The highest climbs of all time', ...main })),
     button('Back', showMenu),
   );
 }
 
+// One board. `day` is today's date for the daily board, or null for endless.
+async function showBoard(day) {
+  const me = player();
+  const list = el('div', { role: 'status' }, 'Loading the top climbers…');
+  show(
+    el('h2', {}, day ? 'Today’s top climbers' : 'Top endless climbers of all time'),
+    list,
+    button('Back', showBoards),
+  );
+  // Today's climb is sent again here in case it was finished offline, or before the name
+  // was added. The database keeps only the first copy.
+  const daily = load('tok-alphabet-daily', null);
+  const finished = day && daily?.date === day && daily.run.done;
+  try {
+    const board = me && finished
+      ? await sendScore(daily.run) : await db.boardTop(day, me?.ticket ?? null);
+    list.replaceChildren(...boardRows(rules.fillBoard(board, day), me?.name));
+  } catch (problem) {
+    console.warn(problem);
+    list.replaceChildren(el('p', { className: 'miss' }, 'The game couldn’t reach the leaderboard.'),
+      button('Try again', () => showBoard(day), main));
+  }
+}
+
+function boardRows({ top, me }, myName) {
+  const row = ({ rank, name, height, bot }) => el('li', { className: !bot && name === myName ? 'mine' : '' },
+    el('span', { className: `rank r${rank}` }, rank),
+    el('span', {}, name, bot ? el('span', { className: 'quiet' }, ' *') : null), el('span', {}, metres(height)));
+  // Outside the top 10, your own place is added underneath.
+  return [
+    el('ol', { className: 'board' }, ...top.map(row), ...(me && me.rank > top.length ? [row(me)] : [])),
+    top.some(({ bot }) => bot) ? el('p', { className: 'quiet' }, '* Practice climber. Real players take their places.') : '',
+  ];
+}
+
+// Records a finished climb under the player's name and returns the board it is on.
+async function sendScore({ mode, date, height }) {
+  const board = await db.boardSubmit(player().ticket, mode === 'daily' ? date : null, height);
+  if (board.error) throw new Error(`recording a score: ${board.error}`);
+  return board;
+}
+
+// The line on the results screen that says how recording went.
+function scoreNote(finished) {
+  const note = el('p', { className: 'quiet', role: 'status' });
+  const send = async () => {
+    note.textContent = 'Recording your climb…';
+    try {
+      // recordRun has already started sending. "Try again" sends it once more.
+      const sending = finished.sending ?? sendScore(finished);
+      finished.sending = null;
+      const { me } = rules.fillBoard(await sending, finished.mode === 'daily' ? finished.date : null);
+      const where = finished.mode === 'daily' ? 'on today’s leaderboard' : 'on the endless leaderboard';
+      note.textContent = `Recorded. ${me.name} is number ${me.rank} ${where}.`;
+    } catch (problem) {
+      console.warn(problem);
+      note.replaceChildren('Your climb couldn’t be recorded. ', button('Try again', send, { className: 'small' }));
+    }
+  };
+  send();
+  return note;
+}
+
 // ---------- starting a climb ----------
 
-const seededPrompts = (seed) =>
-  rules.shuffle(bank.prompts, rules.seededRandom(seed)).slice(0, rules.ROUNDS);
-
 const startDaily = () =>
-  startRun({ mode: 'daily', date: rules.localDate() }, seededPrompts(rules.localDate()));
-const startEndless = () => startRun({ mode: 'endless' }, rules.shuffle(bank.prompts, Math.random));
-const startDuel = (code, rival) => startRun({ mode: 'duel', code, rival }, seededPrompts(code));
+  startRun({ mode: 'daily', date: rules.localDate() }, rules.dailyPrompts(bank.prompts, rules.localDate()));
+const startEndless = () => startRun({ mode: 'endless' },
+  rules.endlessOrder(bank.prompts, load('tok-recent', []), Math.random));
+
+// Remembers the prompts you saw most recently in endless (half the bank at most).
+function rememberPrompt(id) {
+  const recent = load('tok-recent', []).filter((other) => other !== id);
+  save('tok-recent', [...recent, id].slice(-Math.floor(bank.prompts.length / 2)));
+}
 
 function startRun(details, prompts) {
-  run = { results: [], height: 0, misses: 0, letter: '', end: 0, ...details, prompts };
+  run = { results: [], height: 0, misses: 0, lit: '', end: 0, ...details, prompts };
   replayClimb(run);
   $('title').hidden = true;
   $('hud').hidden = false;
@@ -141,31 +304,32 @@ function startRun(details, prompts) {
   askPrompt();
 }
 
-// Daily climbs and duels are saved after every step, so a refresh neither loses your
-// climb nor gives you a second try. Endless climbs are not saved.
+// Daily climbs are saved after every step, so a refresh neither loses your climb nor
+// gives you a second try. Endless climbs are not saved.
 function saveProgress(done) {
-  const { mode, code, rival, date, results, height, misses, letter, end } = run;
-  const progress = { mode, code, rival, date, results, height, misses, letter, end, done };
-  if (mode === 'daily') save('tok-daily', { date, run: progress });
-  if (mode === 'duel') save('tok-duels', { ...load('tok-duels', {}), [code]: progress });
+  const { mode, date, results, height, misses, lit, end } = run;
+  const ids = run.prompts.map((p) => p.id); // so a half-finished climb keeps its prompts
+  const progress = { mode, date, ids, results, height, misses, lit, end, done };
+  if (mode === 'daily') save('tok-alphabet-daily', { date, run: progress });
   return progress;
 }
 
-// Opens a saved climb: its results if it is finished, otherwise the next prompt.
+// Opens a saved daily climb: its results if it is finished, otherwise the next prompt.
 function reopen(saved) {
-  if (saved.done) showResults(saved);
-  else if (saved.results.length >= rules.ROUNDS) { run = saved; endRun(); }
-  else startRun(saved, seededPrompts(saved.mode === 'daily' ? saved.date : saved.code));
+  if (saved.done) { showResults(saved); return; }
+  const prompts = (saved.ids ?? []).map((id) => bank.prompts.find((p) => p.id === id));
+  // If the game was updated and a prompt is gone, deal the day's prompts again.
+  startRun(saved, prompts.length && prompts.every(Boolean) ? prompts : rules.dailyPrompts(bank.prompts, saved.date));
 }
 
 // Puts the climber and every branch back where a climb left them.
-function replayClimb({ mode, rival, results }) {
-  art.resetScene({ isEndless: mode === 'endless', rivalMetres: rival ?? null });
+function replayClimb({ mode, results }) {
+  art.resetScene({ isEndless: mode === 'endless', hasRival: mode === 'duel' });
   let total = 0;
   for (const turn of results) {
-    if (!turn.answer) continue;
+    if (!turn.metres) continue;
     total += turn.metres;
-    art.climbTo(total, turn.tier, turn.linked);
+    art.climbTo(total, turn.level);
   }
 }
 
@@ -204,47 +368,92 @@ function updateHud() {
 
 // ---------- one turn ----------
 
-function askPrompt() {
-  updateHud();
-  const seconds = rules.secondsFor(run.mode, run.results.length);
-  const prompt = run.prompts[run.results.length % run.prompts.length];
+// Shows a prompt with its clock, for every mode. `end` is the time the clock runs out.
+// Wrong guesses only show a popup: the player can keep trying until time runs out.
+// onAnswer gets the finished turn: a right answer, or a miss if the clock ran out.
+function showPrompt({ prompt, lit, seconds, end, onAnswer, extra = null }) {
   const input = el('input', {
     id: 'answer', maxLength: 60, autocomplete: 'off', autocapitalize: 'off', spellcheck: false, enterKeyHint: 'go',
   });
   const chunks = Array.from({ length: seconds }, () => el('i'));
   const timer = el('div', { className: 'timer', role: 'img', ariaLabel: `${seconds} second timer` }, ...chunks);
+  const board = leafBoard(lit);
+  const preview = el('p', { className: 'quiet' });
+  const popup = el('div', { role: 'alert' });
+
+  // While you type, the leaves you would light start to flicker.
+  let offer = null; // the spelling we suggested last, while it is on screen
+  const showPreview = () => {
+    popup.replaceChildren(); // typing again closes the popup
+    offer = null;
+    const fresh = rules.freshLetters(rules.normalize(input.value), lit);
+    [...board.children].forEach((leaf, i) => leaf.classList.toggle('maybe', fresh.includes(rules.ALPHABET[i])));
+    preview.textContent = input.value.trim()
+      ? `${countLetters(fresh.length)}, worth ${metres(rules.metresFor(fresh))} if it’s right`
+      : 'Use letters that are still dark';
+  };
+  input.oninput = showPreview;
+  // A held-down Enter key repeats itself. Only real presses may count.
+  input.onkeydown = (event) => { if (event.key === 'Enter' && event.repeat) event.preventDefault(); };
+  showPreview();
 
   const submit = (event) => {
-    event.preventDefault();
-    if (input.value.trim()) finishTurn(prompt, input.value); // ignore an accidental empty Enter
+    event.preventDefault(); // stop the browser from reloading the page
+    const guess = input.value.trim();
+    if (!guess) return; // ignore an accidental empty Enter
+    const turn = rules.scoreTurn(guess, prompt, bank.known, lit);
+    // "300" is a real film, but with no letters it can't light anything. Let the player go on.
+    if (turn.answer && !rules.freshLetters(turn.answer, '')) {
+      sound.almost();
+      popup.replaceChildren(el('p', { className: 'popup near' },
+        `“${turn.answer}” is right, but it has no letters to light. Try another!`));
+      input.select();
+      return;
+    }
+    if (turn.answer) {
+      clearInterval(ticking);
+      onAnswer(turn);
+      return;
+    }
+    // Pressing Enter again on the same guess takes the spelling we just suggested.
+    if (offer?.guess === guess) { offer.take(); return; }
+    // The same miss 5 times gets researched: is the bank wrong, or is it a common misspelling?
+    db.recordWrong(prompt.id, rules.normalize(guess));
+    const meant = rules.suggest(guess, prompt, bank.known);
+    const isPart = !meant && rules.isPartOfAnswer(guess, prompt);
+    if (meant || isPart) sound.almost();
+    else { sound.miss(); art.slip(); }
+    // A new element each time, so the animation and the screen reader start afresh.
+    if (meant) {
+      // Taking the suggestion is the same as typing that word yourself.
+      const take = () => { clearInterval(ticking); onAnswer(rules.scoreTurn(meant, prompt, bank.known, lit)); };
+      offer = { guess, take };
+      popup.replaceChildren(el('div', { className: 'popup near offer' },
+        el('p', {}, 'Did you mean ', el('strong', {}, meant), '?'),
+        button('Yes, climb!', take, { note: 'or press Enter again' })));
+    } else {
+      popup.replaceChildren(el('p', { className: isPart ? 'popup near' : 'popup' }, isPart
+        ? `“${guess}” is only part of an answer. Be more exact!`
+        : `“${guess}” isn’t accepted here. Guess again!`));
+    }
+    input.select(); // typing replaces the guess, and the arrow keys let you fix it
   };
+
   show(
     el('h2', {}, prompt.text),
     timer,
     el('form', { className: 'row', onsubmit: submit },
-      input, el('button', { type: 'submit' }, 'Climb')),
-    run.letter
-      ? el('p', { className: 'vine' }, el('span', { className: 'letter' }, run.letter.toUpperCase()),
-        `Start with this letter to climb ${rules.VINE_BONUS} m extra`)
-      : null,
+      input, el('button', { type: 'submit', ...main }, 'Climb'), popup),
+    preview,
+    board,
+    leafKey(),
+    extra,
   );
   input.setAttribute('aria-label', prompt.text);
   input.focus();
 
-  // Real players' counts arrive while the player thinks. A very fast answer, or one
-  // made offline, is scored with whatever was known before.
-  const turnNumber = run.results.length;
-  const thisRun = run;
-  fetchCounts(prompt.id).then((counts) => {
-    if (run === thisRun && run.results.length === turnNumber) rules.applyCounts(prompt, counts);
-  });
-
   // Compare against a fixed end time. Counting ticks would drift, because browsers
   // slow timers down in background tabs.
-  // A reopened climb keeps the end time it already had.
-  const end = run.end || Date.now() + seconds * 1000;
-  run.end = end;
-  saveProgress(false);
   let lastLeft = seconds;
   clearInterval(ticking);
   ticking = setInterval(() => {
@@ -253,71 +462,426 @@ function askPrompt() {
     lastLeft = left;
     chunks.forEach((chunk, i) => chunk.classList.toggle('gone', i >= left));
     timer.classList.toggle('low', left <= 5);
-    if (left <= 0) finishTurn(prompt, null);
+    if (left <= 0) { clearInterval(ticking); onAnswer(rules.scoreTurn('', prompt, bank.known, lit)); }
   }, 100);
 }
 
-// `text` is what the player typed, or null if the clock ran out.
-function finishTurn(prompt, text) {
-  clearInterval(ticking);
-  const turn = rules.scoreTurn(text ?? '', prompt, bank.known, run.letter);
-  run.results.push(turn);
-  run.height += turn.metres;
-  run.letter = turn.letter;
-  run.end = 0; // the next prompt gets a fresh clock
-  if (turn.answer) {
-    recordAnswer(prompt.id, turn.answer);
-    sound.launch();
-    art.climbTo(run.height, turn.tier, turn.linked, () => sound.land(turn.tier, turn.linked));
-    showHeight(run.height, true);
-  } else {
-    run.misses++;
-    sound.miss();
-    // The same miss 5 times gets researched, in case the bank is the one that's wrong.
-    if (text) recordWrong(prompt.id, rules.normalize(text));
-    art.slip();
-  }
-  saveProgress(false);
+function askPrompt() {
   updateHud();
-  $('progress').textContent = run.mode === 'endless' ? $('progress').textContent : `${run.results.length} of ${rules.ROUNDS}`;
+  const seconds = rules.secondsFor(run.mode, run.results.length);
+  const prompt = run.prompts[run.results.length % run.prompts.length];
+  run.end ||= Date.now() + seconds * 1000; // a reopened climb keeps the end time it had
+  saveProgress(false);
+  if (run.mode === 'endless') rememberPrompt(prompt.id);
+  showPrompt({ prompt, lit: run.lit, seconds, end: run.end, onAnswer: (turn) => finishTurn(prompt, turn) });
+}
 
-  const over = run.mode === 'endless' ? run.misses >= 3 : run.results.length >= rules.ROUNDS;
-  const next = button(over ? 'See results' : 'Next prompt', () => (over ? endRun() : askPrompt()));
-  const tier = rules.TIERS[turn.tier];
-  const common = prompt.answers[0];
-  const rare = prompt.answers.filter((a) => a.name !== turn.answer).slice(-10); // the 10 least said
-  const example = rare[Math.floor(Math.random() * rare.length)];
-
+// The heading after a turn: what it was worth, or what went wrong.
+function turnHeadline(turn) {
   const headline = el('h2', { role: 'status' });
-  if (turn.answer) {
-    headline.append(el('span', { style: `color:${tier.color}` }, tier.name), `: +${metres(turn.metres)}`);
+  if (turn.metres) {
+    headline.append(el('span', { style: `color:${rules.LEVELS[turn.level].color}` }, `+${metres(turn.metres)}`),
+      ` with ${countLetters(turn.fresh.length)}`);
   } else {
     headline.className = 'miss';
-    headline.textContent = text === null ? 'Out of time' : 'You slip';
+    headline.textContent = turn.answer ? 'No new letters' : 'Out of time';
   }
+  return headline;
+}
+function turnDetail(turn) {
+  if (turn.full) return `“${turn.answer}” lit your last leaves. The whole tree blooms for ${rules.FULL_TREE_BONUS} m extra, and the leaves start over.`;
+  if (turn.metres) return `“${turn.answer}” lit ${letters(turn.fresh)}.`;
+  if (turn.answer) return `“${turn.answer}” is right, but you had already lit all its letters.`;
+  return 'No right answer before the clock ran out, so you stay where you are.';
+}
+
+// Shouts the climb across the screen. Bigger climbs get bigger words.
+const CHEERS = ['', 'Nice!', 'Great!', 'Brilliant!', 'Spectacular!', 'Legendary!'];
+function cheer(turn) {
+  const { color } = rules.LEVELS[turn.level];
+  const node = $('cheer');
+  node.replaceChildren(el('b', {}, `+${metres(turn.metres)}`), turn.full ? 'Full tree!' : CHEERS[turn.level]);
+  node.style.setProperty('--glow', color);
+  node.className = `level${turn.level}`;
+  void node.offsetWidth; // makes the browser restart the animation
+  node.classList.add('show');
+}
+
+// The climb itself, with its sounds. Used by every mode.
+function playClimb(turn, height) {
+  if (turn.metres) {
+    sound.launch(turn.level, turn.fresh.length);
+    art.climbTo(height, turn.level, () => {
+      sound.land(turn.level, /[jqxz]/.test(turn.fresh));
+      cheer(turn);
+    });
+    showHeight(height, true);
+  } else {
+    sound.miss();
+    art.slip();
+  }
+}
+
+function finishTurn(prompt, turn) {
+  const before = run.lit;
+  run.results.push(turn);
+  run.height += turn.metres;
+  run.lit = turn.lit;
+  run.end = 0; // the next prompt gets a fresh clock
+  if (!turn.metres) run.misses++;
+  playClimb(turn, run.height);
+  // Save right away, not when a button is pressed: the player may close the page or quit.
+  const over = run.mode === 'endless' ? run.misses >= 3 : run.results.length >= rules.ROUNDS;
+  if (run.mode === 'endless' && run.height > load('tok-alphabet-best', 0)) {
+    save('tok-alphabet-best', run.height);
+    run.record = true;
+  }
+  const finished = saveProgress(over);
+  if (over) recordRun(finished);
+  updateHud();
+  if (run.mode !== 'endless') $('progress').textContent = `${run.results.length} of ${rules.ROUNDS}`;
+
+  const next = button(over ? 'See results' : 'Next prompt', () => {
+    if (!over) { askPrompt(); return; }
+    sound.finish();
+    showResults(finished);
+  }, main);
+  const best = rules.bestAnswer(prompt, before);
+  const bestMetres = rules.metresFor(rules.freshLetters(best, before));
   show(
-    headline,
-    el('p', {}, turn.answer
-      ? `${percent(turn.share)} of climbers say “${turn.answer}”.${turn.linked ? ` Vine Link added ${rules.VINE_BONUS} m.` : ''}`
-      : text === null ? 'The vine is cut and you stay where you are.' : `“${text.trim()}” isn’t an accepted answer here.`),
-    el('p', { className: 'quiet' }, `Most common: ${common.name}. A rare one: ${example.name}.`),
+    turnHeadline(turn),
+    el('p', {}, turnDetail(turn)),
+    leafBoard(turn.full ? rules.ALPHABET : turn.lit, turn.fresh),
+    el('p', { className: 'quiet' }, bestMetres > rules.metresFor(turn.fresh)
+      ? `The tree’s pick: “${best}” for ${metres(bestMetres)}.` : 'Nothing here could have climbed higher.'),
     next,
   );
   // A short wait, so holding Enter doesn't skip straight past this screen.
-  setTimeout(() => next.focus(), 500);
+  setTimeout(() => next.focus({ preventScroll: true }), 500);
+}
+
+// ---------- live duels ----------
+// The database is the referee (see supabase/duels.sql). Once a second we ask it how the
+// duel stands. The screen is redrawn only when the duel reaches a new step.
+
+function showDuel() {
+  const input = el('input', { id: 'code', maxLength: 4, autocomplete: 'off', autocapitalize: 'characters', spellcheck: false });
+  const error = el('p', { className: 'miss', role: 'alert' });
+  const problems = {
+    missing: 'There’s no open room with that code. Check it with your friend, or create a new room.',
+    full: 'That room already has two players. Create a new room instead.',
+    busy: 'Every duel room is taken right now. Try again in a few minutes.',
+  };
+  let waiting = false; // ignore double clicks while the database answers
+  const enter = async (request) => {
+    if (waiting) return;
+    waiting = true;
+    error.textContent = '';
+    try {
+      const room = await request();
+      if (!error.isConnected) return; // the player went back to the menu meanwhile
+      if (room.error) error.textContent = problems[room.error];
+      else enterRoom(room);
+    } catch (problem) {
+      console.warn(problem);
+      error.textContent = 'Duels need the internet, and the game couldn’t connect. Check your connection and try again.';
+    } finally {
+      waiting = false;
+    }
+  };
+  const deal = () => rules.shuffle(bank.prompts, Math.random).slice(0, rules.ROUNDS).map((p) => p.id);
+  const join = (event) => {
+    event.preventDefault();
+    const code = rules.parseRoomCode(input.value);
+    if (code) enter(() => db.duelJoin(code, wornSkin()));
+    else error.textContent = 'A room code is 4 letters with no vowels, like KQXT.';
+  };
+  show(
+    el('h2', {}, 'Live duel'),
+    el('p', {}, 'You both get the same prompt at the same moment. Answers are revealed once you’ve both locked in.'),
+    button('Create a room', () => enter(() => db.duelCreate(deal(), wornSkin())), { note: 'Get a code to send to a friend', ...main }),
+    el('form', { onsubmit: join },
+      el('label', { htmlFor: 'code' }, 'Or type a friend’s room code'),
+      el('div', { className: 'row' }, input, el('button', { type: 'submit' }, 'Join room'))),
+    error,
+    button('Back', showMenu),
+  );
+}
+
+// `room` is { code, ticket }. The ticket is the secret that proves which player you are.
+async function enterRoom(room) {
+  const mine = duel = { ...room, step: '', state: null, sent: null, failures: 0 };
+  // Kept until this tab closes, so a refresh brings you back to your duel.
+  save('tok-duel', room, 'sessionStorage');
+  show(el('p', {}, 'Opening the room…'));
+  // Both players must score with the same answer bank, so get the newest researched answers
+  // first. The duel can't start without us, because it waits until we ask how it stands.
+  while (duel === mine) {
+    try {
+      await learnNewAnswers();
+      mine.failures = 0;
+      break;
+    } catch (problem) {
+      console.warn(problem);
+      mine.failures++;
+      if (duel === mine) updateDuel(); // says we're still trying
+      await new Promise((wake) => { setTimeout(wake, 1000); });
+    }
+  }
+  while (duel === mine) {
+    try {
+      const { sent, state } = mine;
+      const fresh = sent && sent.round === (state?.round ?? -1) && !state.answered
+        ? await db.duelAnswer(mine, sent.round, sent.answer) : await db.duelState(mine);
+      if (duel !== mine) return;
+      if (fresh.error) { closedRoom(); return; }
+      mine.failures = 0;
+      // Each round's start is worked out once, so the clock doesn't jump about.
+      if (fresh.startsIn !== null && mine.state?.startsIn == null || fresh.round !== mine.state?.round) {
+        mine.startsAt = Date.now() + fresh.startsIn * 1000;
+      }
+      mine.state = fresh;
+    } catch (problem) {
+      console.warn(problem);
+      mine.failures++;
+    }
+    if (duel !== mine) return;
+    updateDuel();
+    if (mine.state?.round >= rules.ROUNDS) return; // nothing left to ask about
+    // Wait a second, or less if the player locks in an answer.
+    await new Promise((wake) => { mine.wake = wake; setTimeout(wake, 1000); });
+  }
+}
+
+function leaveDuel() {
+  duel = null;
+  save('tok-duel', null, 'sessionStorage');
+}
+
+function closedRoom() {
+  leaveDuel();
+  run = null;
+  $('hud').hidden = true;
+  show(
+    el('h2', {}, 'This room has closed'),
+    el('p', {}, 'Rooms stay open for two hours. Create a new one to play again.'),
+    button('Back to duels', () => { showMenu(); showDuel(); }, main),
+  );
+}
+
+// Works out which step the duel is at, and shows it if it is new.
+function updateDuel() {
+  const { state, startsAt, sent } = duel;
+  if (!state) { // never got through, for example right after a refresh
+    if (duel.failures > 1) show(el('p', {}, 'Trying to reach the duel room…'), button('Leave', showMenu));
+    return;
+  }
+  const started = startsAt !== undefined && state.prompts && Date.now() >= startsAt;
+  const locked = state.answered || sent?.round === state.round;
+
+  let step;
+  if (!state.prompts) step = state.joined ? 'almost' : 'waiting';
+  else if (state.round === 0 && !started) step = 'countdown';
+  else if (!started || state.round >= rules.ROUNDS) step = `compare ${state.round}`;
+  else step = `${locked ? 'locked' : 'ask'} ${state.round}`;
+
+  if (step !== duel.step) {
+    const first = duel.step === '';
+    duel.step = step;
+    clearInterval(ticking);
+    if (state.prompts && !setUpDuel(first)) return;
+    const name = step.split(' ')[0];
+    ({ waiting: showWaiting, almost: showAlmost, countdown: showCountdown, compare: showCompare, ask: showAsk, locked: showLocked })[name]();
+    if (!duel) return;
+  }
+  // Small live notes on whichever screen is showing.
+  const note = $('rival');
+  if (note) {
+    if (duel.failures > 2) note.textContent = 'Connection lost. Trying again…';
+    else if (state.rivalAway) note.textContent = 'Your rival has left or lost connection.';
+    else if (step.startsWith('compare')) note.textContent = '';
+    else note.textContent = state.rivalAnswered ? 'Your rival has locked in!' : 'Your rival is thinking…';
+  }
+}
+const rivalNote = () => el('p', { id: 'rival', className: 'rival', role: 'status' });
+
+// Scores both players from the answers the database has revealed so far.
+function setUpDuel(first) {
+  const prompts = duel.state.prompts.map((id) => bank.prompts.find((p) => p.id === id));
+  if (prompts.includes(undefined)) { // the two players have different versions of the game
+    leaveDuel();
+    show(el('h2', {}, 'Your game is out of date'), el('p', {}, 'Refresh the page, then start a new duel.'));
+    return false;
+  }
+  art.dressRival(duel.state.rivalSkin);
+  duel.mine = rules.scoreAll(duel.state.mine, prompts, bank.known);
+  duel.theirs = rules.scoreAll(duel.state.theirs, prompts, bank.known);
+  if (!run) {
+    run = { mode: 'duel', prompts, ...duel.mine };
+    $('title').hidden = true;
+    $('hud').hidden = false;
+    // After a refresh, put both climbers back without replaying the climb.
+    replayClimb(run);
+    let total = 0; // one branch at a time, so the rival's whole trail comes back
+    for (const turn of duel.theirs.results) art.setRival(total += turn.metres);
+    showHeight(run.height);
+    duel.restored = first && duel.state.round;
+  }
+  Object.assign(run, duel.mine);
+  $('progress').textContent = `${Math.min(duel.state.round + 1, rules.ROUNDS)} of ${rules.ROUNDS}`;
+  return true;
+}
+
+function showWaiting() {
+  show(
+    el('h2', {}, 'Your room code'),
+    el('div', { className: 'row' }, el('span', { className: 'code' }, duel.code), copyButton('Copy code', duel.code)),
+    el('p', {}, 'Send it to your friend. They choose Live duel, type the code and join.'),
+    el('p', { className: 'rival', role: 'status' }, 'Waiting for your friend…'),
+    button('Close room', showMenu),
+  );
+}
+
+function showAlmost() {
+  show(
+    el('h2', {}, 'You’re both in the room'),
+    el('p', { role: 'status' }, 'The duel starts as soon as you both have the game open on screen.'),
+    button('Leave', showMenu),
+  );
+}
+
+// Counts down to the next prompt, then moves on without waiting for the next check.
+function countDown(node, text) {
+  const mine = duel;
+  let last = 0;
+  const tick = () => {
+    const left = Math.ceil((mine.startsAt - Date.now()) / 1000);
+    if (duel !== mine || left <= 0) {
+      clearInterval(ticking);
+      if (duel === mine) updateDuel();
+      return;
+    }
+    node.textContent = text(left);
+    if (left <= 3 && left !== last) sound.tick();
+    last = left;
+  };
+  clearInterval(ticking);
+  ticking = setInterval(tick, 100);
+  node.textContent = text(Math.max(1, Math.ceil((mine.startsAt - Date.now()) / 1000)));
+}
+
+function showCountdown() {
+  const number = el('p', { className: 'count' });
+  show(
+    el('h2', { role: 'status' }, 'Your rival is here'),
+    el('p', {}, 'Same prompts, same clock. Light letters your rival can’t.'),
+    number,
+  );
+  countDown(number, String);
+}
+
+function showAsk() {
+  const round = duel.state.round;
+  const prompt = run.prompts[round];
+  showPrompt({
+    prompt,
+    lit: run.lit,
+    seconds: rules.SECONDS,
+    end: duel.startsAt + rules.SECONDS * 1000,
+    extra: rivalNote(),
+    onAnswer: (turn) => {
+      duel.sent = { round, answer: turn.answer ?? '', turn };
+      sound.click();
+      updateDuel();
+      duel.wake?.(); // send it now
+    },
+  });
+}
+
+function showLocked() {
+  // After a refresh we only know that an answer went in, not what it was.
+  const { turn } = duel.sent ?? {};
+  show(
+    turn ? turnHeadline(turn) : el('h2', {}, 'Your answer is locked in'),
+    turn ? el('p', {}, turnDetail(turn)) : null,
+    rivalNote(),
+  );
+}
+
+// Both answers side by side, then the next prompt.
+function showCompare() {
+  const { mine, theirs, state, restored } = duel;
+  const last = state.round - 1;
+  const me = mine.results[last], rival = theirs.results[last];
+  if (restored !== state.round) {
+    playClimb(me, mine.height);
+    art.setRival(theirs.height);
+  }
+  $('progress').textContent = `${state.round} of ${rules.ROUNDS}`;
+
+  let headline = 'You match each other';
+  if (me.metres > rival.metres) headline = 'You out-climb your rival';
+  if (me.metres < rival.metres) headline = 'Your rival out-climbs you';
+  const gap = mine.height - theirs.height;
+  let standing = 'You’re level overall.';
+  if (gap > 0) standing = `You lead by ${metres(gap)}.`;
+  if (gap < 0) standing = `You’re ${metres(-gap)} behind.`;
+
+  const next = el('p', { className: 'quiet' });
+  const over = state.round >= rules.ROUNDS;
+  const done = over ? button('See results', showDuelResults, main) : null;
+  show(
+    el('h2', { role: 'status', className: me.metres < rival.metres ? 'miss' : '' }, headline),
+    el('div', { className: 'versus' },
+      duelSide('You', me, mine.height), duelSide('Rival', rival, theirs.height)),
+    el('p', {}, over ? 'That was the last prompt.' : standing),
+    rivalNote(),
+    over ? done : next,
+  );
+  if (over) setTimeout(() => done.focus({ preventScroll: true }), 500);
+  else countDown(next, (left) => `Next prompt in ${left}`);
+}
+const duelSide = (name, turn, height) => el('section', { className: name === 'You' ? 'you' : 'them' },
+  el('h3', {}, name),
+  el('p', { className: turn.answer ? 'said' : 'said miss' }, turn.answer ?? 'Miss'),
+  el('p', {}, el('span', { style: `color:${rules.LEVELS[turn.level].color}` }, `+${metres(turn.metres)}`),
+    turn.fresh ? `, ${countLetters(turn.fresh.length)}` : ''),
+  el('p', { className: 'quiet' }, `${metres(height)} up`));
+
+function showDuelResults() {
+  const { mine, theirs } = duel;
+  const gap = mine.height - theirs.height;
+  leaveDuel();
+  run = null;
+  sound.finish();
+  $('hud').hidden = true;
+  let headline = `A tie at ${metres(mine.height)}`;
+  if (gap > 0) headline = `You win by ${metres(gap)}`;
+  if (gap < 0) headline = `Your rival wins by ${metres(-gap)}`;
+  const side = (turn, name) => el('span', turn.metres ? { style: `color:${rules.LEVELS[turn.level].color}` } : { className: 'miss' },
+    `${name}: ${turn.answer ?? 'miss'}, ${metres(turn.metres)}`);
+  show(
+    el('h2', { role: 'status' }, headline),
+    el('p', {}, `You reached ${metres(mine.height)} with ${rules.lettersLit(mine.results)}. Your rival reached ${metres(theirs.height)} with ${rules.lettersLit(theirs.results)}.`),
+    el('div', { className: 'row' }, button('New duel', () => { showMenu(); showDuel(); }, main), button('Menu', showMenu)),
+    el('ol', { className: 'results duel' }, ...mine.results.map((turn, i) => el('li', {},
+      el('span', { className: 'quiet' }, turn.prompt), side(turn, 'You'), side(theirs.results[i], 'Rival')))),
+  );
 }
 
 // ---------- the end ----------
 
-function endRun() {
-  const finished = saveProgress(true);
-  sound.finish();
-  if (finished.mode === 'endless') {
-    finished.record = finished.height > load('tok-best', 0);
-    if (finished.record) save('tok-best', finished.height);
+// Counts a finished climb: the streak, any skin it unlocks, and the leaderboard if the player has a name.
+function recordRun(finished) {
+  finished.record = run.record; // a new best?
+  if (finished.mode === 'daily') {
+    const before = climbs();
+    save('tok-streak', rules.nextStreak(load('tok-streak', null), finished.date));
+    finished.unlocked = art.SKINS.find((skin) => skin.climbs > before && skin.climbs <= climbs())?.name;
   }
-  if (finished.mode === 'daily') save('tok-streak', rules.nextStreak(load('tok-streak', null), finished.date));
-  showResults(finished);
+  if (!player()) return;
+  finished.sending = sendScore(finished);
+  finished.sending.catch(() => {}); // the results screen (scoreNote) shows any problem
 }
 
 // "You reached the old trunk, 340 m short of the great branches."
@@ -328,63 +892,89 @@ function zoneSummary(height, endless) {
 }
 
 function showResults(finished) {
-  const { mode, code, rival, results, height } = finished;
-  const comparing = mode === 'duel' && (rival ?? null) !== null;
+  const { mode, results, height } = finished;
   $('title').hidden = true;
   $('hud').hidden = true;
 
-  // Opened from the menu or a code, so the climber still has to be put in place.
+  // Opened from the menu, so the climber still has to be put in place.
   if (!run) replayClimb(finished);
   run = null;
 
-  let headline = `You climbed ${metres(height)}`;
-  if (finished.record) headline = `New best: ${metres(height)}`;
-  if (comparing) {
-    const gap = Math.abs(height - rival);
-    headline = gap === 0 ? `A tie at ${metres(height)}`
-      : height > rival ? `You win by ${metres(gap)}` : `Your friend wins by ${metres(gap)}`;
-  }
-
-  const shareCode = `${code}-${height}`;
   // Link to the game too, once it lives on a real web address.
   const link = location.protocol === 'https:' ? `\n${location.origin}${location.pathname}` : '';
-  const title = { daily: `Tree of Knowledge, ${finished.date}`, endless: 'Tree of Knowledge, endless climb' }[mode];
+  const title = mode === 'daily' ? `Tree of Knowledge, ${finished.date}` : 'Tree of Knowledge, endless climb';
   const streak = load('tok-streak', null);
   show(
-    el('h2', { role: 'status' }, headline),
-    comparing ? el('p', {}, `You ${metres(height)}, friend ${metres(rival)}`) : null,
-    mode === 'duel' ? el('p', {}, comparing
-      ? 'Send your code back so they can see the result too:'
-      : 'Send this code to a friend. They get the same prompts and your height to beat:') : null,
-    mode === 'duel' ? el('div', { className: 'row' }, el('span', { className: 'code' }, shareCode), copyButton('Copy code', shareCode)) : null,
-    el('p', { className: 'quiet' }, zoneSummary(height, mode === 'endless')),
+    el('h2', { role: 'status' }, `${finished.record ? 'New best' : 'You climbed'}${finished.record ? ':' : ''} ${metres(height)}`),
+    el('p', {}, `${zoneSummary(height, mode === 'endless')} You lit ${rules.lettersLit(results)}.`),
+    finished.unlocked ? el('p', { className: 'unlocked' }, `New climber unlocked: ${finished.unlocked}! Put it on in Customize.`) : null,
+    leafBoard(results.at(-1).lit),
     mode === 'daily' ? el('p', { className: 'quiet' },
       `${streak?.count > 1 ? `${streak.count} days in a row. ` : ''}Seven new prompts arrive at midnight.`) : null,
-    title ? copyButton('Copy result to share', rules.shareText(title, results, height) + link) : null,
-    el('ol', { className: 'results' }, ...results.map((r) => el('li', {},
-      el('span', r.answer ? { style: `color:${rules.TIERS[r.tier].color}` } : { className: 'miss' },
-        r.answer ? `${r.answer}${r.linked ? ' (vine link)' : ''}` : 'Miss'),
-      el('span', {}, metres(r.metres)),
-      el('span', { className: 'quiet' }, r.prompt)))),
-    mode === 'endless' ? button('Climb again', startEndless) : null,
-    button('Menu', showMenu),
+    player() ? scoreNote(finished) : null,
+    el('div', { className: 'row' },
+      mode === 'endless' ? button('Climb again', startEndless, main) : null,
+      copyButton('Copy result', rules.shareText(title, results, height) + link),
+      button('Menu', showMenu)),
+    el('ol', { className: 'results' }, ...results.map((turn) => el('li', {},
+      el('span', turn.metres ? { style: `color:${rules.LEVELS[turn.level].color}` } : { className: 'miss' },
+        turn.answer ?? 'Miss'),
+      el('span', {}, metres(turn.metres)),
+      el('span', { className: 'quiet' }, turn.prompt)))),
   );
 }
 
 // ---------- start up ----------
+
+// Adds answers that research has confirmed to the bank. Throws if the internet is down.
+async function learnNewAnswers() {
+  rules.learnAnswers(bank, await db.fetchLearned());
+}
+
+// An iPhone slides its keyboard over the page without telling the layout, so the answer box
+// would sit behind it. visualViewport is the part of the page that can still be seen. (Android
+// shrinks the whole page instead, see index.html, so there this finds nothing covered.)
+const seen = window.visualViewport;
+function makeRoomForKeyboard() {
+  const covered = $('scene').clientHeight - seen.height - seen.offsetTop; // hidden at the bottom
+  // Anything small is only the browser's own bars, and a zoomed-in page is not a keyboard.
+  const open = seen.scale < 1.05 && $('scene').clientHeight - seen.height > 100;
+  const root = document.documentElement;
+  root.classList.toggle('keyboard', open);
+  if (!open) return;
+  root.style.setProperty('--covered', `${Math.max(0, covered)}px`);
+  root.style.setProperty('--seen', `${seen.height}px`);
+  // Start from the question. If the box is too short to show the input as well, scroll to it.
+  const input = document.activeElement;
+  if (input.tagName !== 'INPUT') return;
+  box.scrollTop = 0;
+  const hidden = input.getBoundingClientRect().bottom + 12 - box.getBoundingClientRect().bottom;
+  if (hidden > 0) box.scrollTop = hidden;
+}
+seen?.addEventListener('resize', makeRoomForKeyboard);
+seen?.addEventListener('scroll', makeRoomForKeyboard); // the iPhone may also push the page up
 
 $('quit').onclick = showMenu;
 
 const labelSound = () => { $('sound').textContent = sound.isMuted() ? 'Sound off' : 'Sound on'; };
 $('sound').onclick = () => { sound.toggleMute(); labelSound(); };
 labelSound();
+wornSkin();
 
 try {
-  const response = await fetch('prompts.json');
-  if (!response.ok) throw new Error(`prompts.json: ${response.status}`);
-  bank = rules.loadPrompts(await response.json());
-  showMenu();
-  fetchLearned().then((rows) => rules.learnAnswers(bank, rows)); // no need to wait for it
+  // Both files download at the same time. extras.json holds the rare answers.
+  bank = rules.loadPrompts(...await Promise.all(['prompts.json', 'extras.json'].map(async (file) => {
+    const response = await fetch(file);
+    if (!response.ok) throw new Error(`${file}: ${response.status}`);
+    return response.json();
+  })));
+  // Refreshed in the middle of a duel? Go straight back in.
+  const room = load('tok-duel', null, 'sessionStorage');
+  if (room) enterRoom(room);
+  else {
+    learnNewAnswers().catch(console.warn); // solo climbs play on without them
+    showMenu();
+  }
 } catch (error) {
   console.error(error);
   show(el('p', {}, 'The prompts could not be loaded. Refresh the page to try again.'));

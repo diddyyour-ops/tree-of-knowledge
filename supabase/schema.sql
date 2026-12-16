@@ -1,4 +1,6 @@
--- The shared database, as set up in Supabase. One row per accepted answer.
+-- The shared database, as set up in Supabase. Live duels are in duels.sql.
+-- One row per accepted answer. The game no longer scores by popularity, but this list
+-- is how the database knows which prompts exist, so keep it up to date (see seed.js).
 create table public.answer_counts (
   prompt_id text not null,
   answer text not null,
@@ -14,6 +16,8 @@ grant select on public.answer_counts to anon, authenticated;
 create policy "anyone can read counts" on public.answer_counts
   for select to anon, authenticated using (true);
 
+-- Only the first version of the game calls this. Once the new version is live, delete it here
+-- and run:  drop function public.record_answer(text, text);
 -- The only way to write: add 1 to an answer that already exists. "security definer"
 -- lets the function do this one job even though visitors can't. The addition is
 -- atomic, so two people answering at the same moment are both counted.
@@ -46,8 +50,9 @@ create policy "anyone can read confirmed answers" on public.wrong_answers
   for select to anon, authenticated using (accepted_as is not null);
 
 -- Called by the game after a miss.
--- shortcut: at most 500 unreviewed guesses per prompt, so a spammer can't fill the
--- database; add a limit per player if someone abuses it.
+-- At most 500 unreviewed guesses per prompt, so nobody can fill the database. When a list is
+-- full, guesses that only one person ever typed make room for new ones.
+-- shortcut: a spammer could still crowd a list; add a limit per player if someone does.
 create function public.record_wrong(p_prompt text, p_guess text)
 returns void language plpgsql security definer set search_path = '' as $$
 begin
@@ -55,8 +60,11 @@ begin
   if found then return; end if;
   if p_guess !~ '^[a-z0-9][a-z0-9 ]{1,39}$'
     or not exists (select 1 from public.answer_counts where prompt_id = p_prompt)
-    or (select count(*) from public.wrong_answers where prompt_id = p_prompt and not reviewed) >= 500
   then return; end if;
+  if (select count(*) from public.wrong_answers where prompt_id = p_prompt and not reviewed) >= 500 then
+    delete from public.wrong_answers where prompt_id = p_prompt and not reviewed and n = 1;
+    if not found then return; end if; -- every guess on the list has been repeated, so keep them
+  end if;
   insert into public.wrong_answers (prompt_id, guess) values (p_prompt, p_guess)
   on conflict (prompt_id, guess) do update set n = public.wrong_answers.n + 1;
 end $$;

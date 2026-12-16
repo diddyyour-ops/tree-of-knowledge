@@ -6,7 +6,7 @@
        so the answer box stays visible. -->
   <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
   <title>Tree of Knowledge</title>
-  <meta name="description" content="Name something nobody else will. The rarer your answer, the higher you climb.">
+  <meta name="description" content="A trivia climb through the alphabet. Every answer lights its letters on the tree, and only new letters lift you.">
   <link rel="icon" href="data:,">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -21,12 +21,15 @@
   <header id="hud" hidden>
     <p id="height"></p>
     <p id="progress"></p>
-    <button id="quit" type="button">Quit</button>
+    <button id="quit" class="small" type="button">Quit</button>
   </header>
-  <button id="sound" type="button"></button>
+  <button id="sound" class="small" type="button"></button>
 
   <!-- Appears for a moment when the climber reaches a new part of the tree. -->
   <p id="zone" aria-live="polite"></p>
+
+  <!-- The big colored "+900 m" that bursts out when a climb lands. -->
+  <p id="cheer" aria-hidden="true"></p>
 
   <h1 id="title">Tree of<br>Knowledge</h1>
 

@@ -1,0 +1,78 @@
+-- Leaderboards. Visitors can't touch these tables; they can only call the three functions below.
+create table public.players (
+  ticket uuid primary key default gen_random_uuid(), -- secret that proves the name is yours
+  name text not null check (name ~ '^[A-Za-z0-9_]{3,16}$'),
+  created_at timestamptz not null default now()
+);
+create unique index players_name on public.players (lower(name)); -- "Fox" and "fox" are one name
+
+-- One row per player on each board: their only daily climb of that day, or their best endless one.
+create table public.scores (
+  id bigint generated always as identity primary key,
+  player uuid not null references public.players on delete cascade,
+  day date,                                          -- the daily climb's date; null means endless
+  height int not null check (height between 0 and 1000000 and height % 100 = 0),
+  created_at timestamptz not null default now(),
+  unique nulls not distinct (player, day)            -- "nulls not distinct" makes endless count as one day too
+);
+create index scores_board on public.scores (day, height desc);
+alter table public.players enable row level security;
+alter table public.scores enable row level security;
+revoke all on public.players, public.scores from anon, authenticated;
+
+-- Claims a name and returns its ticket. Everyone sees these names, so ones containing a rude
+-- word are refused, also when it is spelled with numbers or underscores ("sh1t", "s_h_i_t").
+-- A word list never catches everything. To remove a player and their scores by hand, run:
+--   delete from public.players where lower(name) = lower('TheirName');
+-- shortcut: at most 100,000 names, so a spammer can't fill the database; add a limit per
+-- visitor if the cap is ever reached.
+create function public.leaderboard_join(p_name text)
+returns json language plpgsql security definer set search_path = '' as $$
+declare mine uuid;
+begin
+  if translate(lower(p_name), '013457_', 'oieast') ~
+    'fuck|shit|cunt|nigg|fagg|bitch|whore|slut|hitler|nazi|porn|penis|vagina|retard|trann[iy]|kike|chink|rapist|pedoph'
+  then return json_build_object('error', 'rude'); end if;
+  if (select count(*) from public.players) >= 100000 then return json_build_object('error', 'busy'); end if;
+  insert into public.players (name) values (p_name) on conflict do nothing returning ticket into mine;
+  if mine is null then return json_build_object('error', 'taken'); end if;
+  return json_build_object('ticket', mine);
+end $$;
+
+-- The top 10, plus the caller's own place if they have one. Ties go to whoever got there first.
+create function public.leaderboard_top(p_day date, p_ticket uuid default null)
+returns json language sql stable security definer set search_path = '' as $$
+  with ranked as (
+    select p.ticket, p.name, s.height, row_number() over (order by s.height desc, s.created_at) as rank
+    from public.scores s join public.players p on p.ticket = s.player
+    where s.day = p_day or (s.day is null and p_day is null) -- written so the index can be used
+  )
+  select json_build_object(
+    'top', (select coalesce(json_agg(json_build_object('rank', rank, 'name', name, 'height', height)
+      order by rank), '[]') from ranked where rank <= 10),
+    'me', (select json_build_object('rank', rank, 'name', name, 'height', height)
+      from ranked where ticket = p_ticket));
+$$;
+
+-- Records a finished climb, then returns the board it belongs to. The first daily climb
+-- counts, and in endless only a better climb replaces the old one.
+-- shortcut: the game works out the score, not the database, so a cheat can send a made-up
+-- height within these limits; replay the answers here if that becomes a problem.
+create function public.leaderboard_submit(p_ticket uuid, p_day date, p_height int)
+returns json language plpgsql security definer set search_path = '' as $$
+begin
+  if not exists (select 1 from public.players where ticket = p_ticket)
+  then return json_build_object('error', 'unknown'); end if;
+  -- "Today" differs around the world, so allow a day either side.
+  if p_day is not null and (abs(p_day - (now() at time zone 'utc')::date) > 1 or p_height > 13000)
+  then raise exception 'not a possible daily climb'; end if;
+  insert into public.scores as old (player, day, height) values (p_ticket, p_day, p_height)
+  on conflict (player, day) do update set height = excluded.height, created_at = now()
+  where old.day is null and excluded.height > old.height;
+  return public.leaderboard_top(p_day, p_ticket);
+end $$;
+
+revoke all on function public.leaderboard_join(text), public.leaderboard_top(date, uuid),
+  public.leaderboard_submit(uuid, date, int) from public;
+grant execute on function public.leaderboard_join(text), public.leaderboard_top(date, uuid),
+  public.leaderboard_submit(uuid, date, int) to anon, authenticated;
