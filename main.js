@@ -3,7 +3,7 @@
 
 import * as rules from './rules.js';
 import * as art from './art.js';
-import { SKINS } from './skins.js';
+import { SKINS, SEAT_COLORS } from './skins.js';
 import * as sound from './sound.js';
 import * as db from './database.js';
 
@@ -13,7 +13,7 @@ const box = $('box');
 let bank;          // { prompts, known } from prompts.json
 let rareAnswers;   // a promise that is kept once extras.json is in the bank too
 let run = null;    // the climb in progress, or null
-let duel = null;   // the live duel in progress, or null
+let party = null;  // the party you are in, or null
 let ticking = 0;   // the timer's interval id, so it can be stopped
 
 // ---------- helpers ----------
@@ -33,6 +33,9 @@ const main = { className: 'main' }; // the button most players want next
 // Where the keyboard reset plays (showReset). It is made here and not in index.html, because
 // right after an update a browser may still show its saved copy of the old page.
 document.body.append(el('div', { id: 'reset', ariaHidden: 'true' }));
+// The names above the other climbers in a party. The list in the box says the same in words.
+// They come before the buttons at the top, so they pass behind them.
+$('hud').before(el('div', { id: 'tags', ariaHidden: 'true' }));
 
 const calm = matchMedia('(prefers-reduced-motion: reduce)'); // some people get motion sick
 let gliding = null; // the box's change of size, while it lasts
@@ -176,8 +179,9 @@ document.addEventListener('visibilitychange', () => {
 
 function showMenu() {
   clearInterval(ticking);
-  leaveDuel();
+  leaveParty();
   run = null;
+  $('tags').replaceChildren();
   art.resetScene();
   art.standOn(() => (settling ? null : box.getBoundingClientRect().top - 4)); // 4: its white edge
   $('title').hidden = false;
@@ -200,7 +204,7 @@ function showMenu() {
       // Looked up again when pressed, because midnight may have passed since the menu was drawn.
       button('Daily climb', () => { const saved = climbToday(); if (saved) reopen(saved); else whenReady(startDaily); },
         { note: dailyNote, ...main }),
-      button('Live duel', showDuel, { note: 'Race a friend in real time' }),
+      button('Multiplayer', showMultiplayer, { note: 'Climb with up to 5 players' }),
       button('Endless climb', () => whenReady(startEndless), { note: best ? `Best: ${metres(best)}` : 'Three slips and it ends' }),
       button('Leaderboard', showLeaderboard, { note: player() ? `Climbing as ${player().name}` : 'See the top climbers' }),
       button('Customize', showCustomize, { note: 'Choose your climber and map' }),
@@ -554,8 +558,8 @@ function reopen(saved) {
 }
 
 // Puts the climber and every branch back where a climb left them.
-function replayClimb({ mode, results }) {
-  art.resetScene({ isEndless: mode === 'endless', hasRival: mode === 'duel' });
+function replayClimb({ mode, results, rivals }) {
+  art.resetScene({ isEndless: mode === 'endless', rivals });
   art.standOn(null);
   let total = 0;
   for (const turn of results) {
@@ -825,73 +829,91 @@ function finishTurn(prompt, turn) {
   setTimeout(() => next.focus({ preventScroll: true }), 500);
 }
 
-// ---------- live duels ----------
-// The database is the referee (see supabase/duels.sql). Once a second we ask it how the
-// duel stands. The screen is redrawn only when the duel reaches a new step.
+// ---------- multiplayer ----------
+// 2 to 5 players in a party. The database is the referee (see supabase/parties.sql). Once a
+// second we ask it how things stand. The screen is redrawn only when the party reaches a new step.
 
-function showDuel() {
-  const input = textBox('code', 4, { autocapitalize: 'characters' });
+function showMultiplayer() {
+  const nameBox = textBox('name', 16, { value: load('tok-party-name', null) ?? player()?.name ?? '' });
+  const codeBox = textBox('code', 4, { autocapitalize: 'characters' });
   const error = el('p', { className: 'miss', role: 'alert' });
+  const status = el('p', { className: 'quiet', role: 'status' });
   const problems = {
-    missing: 'There’s no open room with that code. Check it with your friend, or create a new room.',
-    full: 'That room already has two players. Create a new room instead.',
-    busy: 'Every duel room is taken right now. Try again in a few minutes.',
+    missing: 'There’s no open party with that code. Check it with your friend, or create a new party.',
+    full: 'That party already has 5 players. Create a new party instead.',
+    started: 'That party has already started climbing. Ask them for the code of their next one.',
+    taken: 'Someone in that party already has that name. Try another.',
+    rude: 'Everyone in the party can see this name, so please pick a friendlier one.',
+    busy: 'Every party is taken right now. Try again in a few minutes.',
   };
-  const online = oneAtATime(error, 'Duels need the internet, and the game couldn’t connect. Check your connection and try again.');
-  const enter = (request) => online(async () => {
-    const room = await request();
-    if (!error.isConnected) return; // the player went back to the menu meanwhile
-    if (room.error) error.textContent = problems[room.error];
-    else enterRoom(room);
-  });
+  const online = oneAtATime(error, 'Parties need the internet, and the game couldn’t connect. Check your connection and try again.');
   const ticket = db.newTicket(); // the same one for every try, in case a reply gets lost
+  const enter = (request) => {
+    const name = rules.parseName(nameBox.value);
+    if (!name) {
+      error.textContent = 'First type your name: 3 to 16 letters, numbers or underscores, with no spaces.';
+      nameBox.focus();
+      return;
+    }
+    save('tok-party-name', name);
+    online(async () => {
+      try {
+        // Everyone must score with the same answers, so get the newest ones before taking a seat.
+        status.textContent = 'Getting ready…';
+        await getNewestBank();
+        if (!error.isConnected) return; // the player went back to the menu meanwhile
+        const joined = await request(name);
+        if (joined.error) error.textContent = problems[joined.error];
+        else if (error.isConnected) enterParty({ code: joined.code, ticket });
+        else db.partyLeave({ code: joined.code, ticket }).catch(console.warn);
+      } finally {
+        status.textContent = '';
+      }
+    });
+  };
   const deal = () => rules.shuffle(bank.prompts, Math.random).slice(0, rules.ROUNDS).map((p) => p.id);
   const join = (event) => {
     event.preventDefault();
-    const code = rules.parseRoomCode(input.value);
-    if (code) enter(() => db.duelJoin(code, wornSkin(), ticket));
-    else error.textContent = 'A room code is 4 letters with no vowels, like KQXT.';
+    const code = rules.parsePartyCode(codeBox.value);
+    if (code) enter((name) => db.partyJoin(code, ticket, name, wornSkin()));
+    else error.textContent = 'A party code is 4 letters with no vowels, like KQXT.';
   };
   show(
-    el('h2', {}, 'Live duel'),
-    el('p', {}, 'You both get the same prompt at the same moment. Answers are revealed once you’ve both locked in.'),
-    button('Create a room', () => enter(() => db.duelCreate(deal(), wornSkin())), { note: 'Get a code to send to a friend', ...main }),
-    el('form', { onsubmit: join },
-      el('label', { htmlFor: 'code' }, 'Or type a friend’s room code'),
-      el('div', { className: 'row' }, input, el('button', { type: 'submit' }, 'Join room'))),
+    el('h2', {}, 'Multiplayer'),
+    el('p', {}, 'Climb in a party of up to 5. Everyone gets the same prompts, and answers are revealed once you’ve all locked in.'),
+    el('label', { htmlFor: 'name' }, 'Your name (the party can see it)'),
+    el('div', { className: 'row' }, nameBox),
     error,
+    status,
+    button('Create a party', () => enter((name) => db.partyCreate(deal(), ticket, name, wornSkin())),
+      { note: 'Get a code to send to your friends', ...main }),
+    el('form', { onsubmit: join },
+      el('label', { htmlFor: 'code' }, 'Or type a friend’s party code'),
+      el('div', { className: 'row' }, codeBox, el('button', { type: 'submit' }, 'Join party'))),
     button('Back', showMenu),
   );
 }
 
-// `room` is { code, ticket }. The ticket is the secret that proves which player you are.
-async function enterRoom(room) {
-  const mine = duel = { ...room, step: '', state: null, sent: null, failures: 0 };
-  // Kept until this tab closes, so a refresh brings you back to your duel.
-  save('tok-duel', room, 'sessionStorage');
-  show(el('p', {}, 'Opening the room…'));
-  // Both players must score with the same answer bank, so get the newest one first. The duel
-  // can't start without us, because it waits until we ask how it stands.
-  while (duel === mine) {
+// `seat` is { code, ticket }. The ticket is the secret that proves which player you are.
+// `isReady` is false after a refresh, when the newest answers still have to be downloaded.
+async function enterParty(seat, isReady = true) {
+  const mine = party = { ...seat, step: '', state: null, sent: null, starting: false, failures: 0 };
+  // Kept until this tab closes, so a refresh brings you back to your party.
+  save('tok-party', seat, 'sessionStorage');
+  if (!isReady) show(el('p', {}, 'Going back to your party…'));
+  while (party === mine) {
     try {
-      await getNewestBank();
+      if (!isReady) await getNewestBank();
+      isReady = true;
+      if (party !== mine) return;
+      const { sent, state, starting } = mine;
+      const fresh = starting ? await db.partyStart(mine)
+        : sent && sent.round === (state?.round ?? -1) && !me(state).answered
+          ? await db.partyAnswer(mine, sent.round, sent.answer) : await db.partyState(mine);
+      if (party !== mine) return;
+      if (fresh.error) { closedParty(); return; }
       mine.failures = 0;
-      break;
-    } catch (problem) {
-      console.warn(problem);
-      mine.failures++;
-      if (duel === mine) updateDuel(); // says we're still trying
-      await new Promise((wake) => { setTimeout(wake, 1000); });
-    }
-  }
-  while (duel === mine) {
-    try {
-      const { sent, state } = mine;
-      const fresh = sent && sent.round === (state?.round ?? -1) && !state.answered
-        ? await db.duelAnswer(mine, sent.round, sent.answer) : await db.duelState(mine);
-      if (duel !== mine) return;
-      if (fresh.error) { closedRoom(); return; }
-      mine.failures = 0;
+      if (starting) mine.starting = false;
       // Each round's start is worked out once, so the clock doesn't jump about.
       if (fresh.startsIn !== null && mine.state?.startsIn == null || fresh.round !== mine.state?.round) {
         mine.startsAt = Date.now() + fresh.startsIn * 1000;
@@ -901,120 +923,180 @@ async function enterRoom(room) {
       console.warn(problem);
       mine.failures++;
     }
-    if (duel !== mine) return;
-    updateDuel();
+    if (party !== mine) return;
+    updateParty();
     if (mine.state?.round >= rules.ROUNDS) return; // nothing left to ask about
     // Wait a second, or less if the player locks in an answer.
     await new Promise((wake) => { mine.wake = wake; setTimeout(wake, 1000); });
   }
 }
 
-function leaveDuel() {
-  duel = null;
-  save('tok-duel', null, 'sessionStorage');
+// Your own entry in a list of players.
+const me = ({ players, seat }) => players.find((other) => other.seat === seat);
+const colorOf = ({ seat }) => SEAT_COLORS[seat][0];
+// "You, Ann and Bo"
+const listNames = (players) => {
+  const names = players.filter((other) => other.seat !== party.state.seat).map((other) => other.name);
+  if (names.length < players.length) names.unshift('You');
+  return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0];
+};
+
+// Tells the others too, so they never wait for someone who is gone.
+function leaveParty() {
+  if (party) db.partyLeave(party).catch(console.warn);
+  party = null;
+  save('tok-party', null, 'sessionStorage');
 }
 
-function closedRoom() {
-  leaveDuel();
+function closedParty() {
+  leaveParty();
   run = null;
   $('hud').hidden = true;
+  $('tags').replaceChildren();
   show(
-    el('h2', {}, 'This room has closed'),
-    el('p', {}, 'Rooms stay open for two hours. Create a new one to play again.'),
-    button('Back to duels', () => { showMenu(); showDuel(); }, main),
+    el('h2', {}, 'You’re no longer in this party'),
+    el('p', {}, 'Parties close after two hours, and they climb on without players who were away at the start.'),
+    button('Back to multiplayer', () => { showMenu(); showMultiplayer(); }, main),
   );
 }
 
-// Works out which step the duel is at, and shows it if it is new.
-function updateDuel() {
-  const { state, startsAt, sent } = duel;
+// Works out which step the party is at, and shows it if it is new.
+function updateParty() {
+  const { state, startsAt, sent } = party;
   if (!state) { // never got through, for example right after a refresh
-    if (duel.failures > 1) show(el('p', {}, 'Trying to reach the duel room…'), button('Leave', showMenu));
+    if (party.failures > 1) show(el('p', {}, 'Trying to reach your party…'), button('Leave', showMenu));
     return;
   }
-  const started = startsAt !== undefined && state.prompts && Date.now() >= startsAt;
-  const locked = state.answered || sent?.round === state.round;
+  const started = state.prompts && Date.now() >= startsAt;
+  const locked = me(state).answered || sent?.round === state.round;
 
   let step;
-  if (!state.prompts) step = state.joined ? 'almost' : 'waiting';
+  if (!state.prompts) step = 'lobby';
   else if (state.round === 0 && !started) step = 'countdown';
   else if (!started || state.round >= rules.ROUNDS) step = `compare ${state.round}`;
   else step = `${locked ? 'locked' : 'ask'} ${state.round}`;
 
-  if (step !== duel.step) {
-    const first = duel.step === '';
-    duel.step = step;
+  if (step !== party.step) {
+    const first = party.step === '';
+    party.step = step;
     clearInterval(ticking);
-    if (state.prompts && !setUpDuel(first)) return;
+    if (state.prompts && !setUpParty(first)) return;
     const name = step.split(' ')[0];
-    ({ waiting: showWaiting, almost: showAlmost, countdown: showCountdown, compare: showCompare, ask: showAsk, locked: showLocked })[name]();
-    if (!duel) return;
+    ({ lobby: showLobby, countdown: showCountdown, compare: showCompare, ask: showAsk, locked: showLocked })[name]();
+    if (!party) return;
   }
+  if (step === 'lobby') updateLobby();
   // Small live notes on whichever screen is showing.
-  const note = $('rival');
-  if (note) {
-    if (duel.failures > 2) note.textContent = 'Connection lost. Trying again…';
-    else if (state.rivalAway) note.textContent = 'Your rival has left or lost connection.';
-    else if (step.startsWith('compare')) note.textContent = '';
-    else note.textContent = state.rivalAnswered ? 'Your rival has locked in!' : 'Your rival is thinking…';
-  }
+  const note = $('party-note');
+  if (!note) return;
+  const here = state.players.filter((other) => other.seat !== state.seat && !other.away);
+  const thinking = here.filter((other) => !other.answered);
+  if (party.failures > 2) note.textContent = 'Connection lost. Trying again…';
+  else if (step === 'lobby' || step.startsWith('compare')) note.textContent = '';
+  else if (!here.length) note.textContent = 'Everyone else has left or lost connection.';
+  else if (!thinking.length) note.textContent = here.length > 1 ? 'Everyone else has locked in!' : `${here[0].name} has locked in!`;
+  else note.textContent = `Still thinking: ${listNames(thinking)}`;
 }
-const rivalNote = () => el('p', { id: 'rival', className: 'rival', role: 'status' });
+const partyNote = () => el('p', { id: 'party-note', role: 'status' });
 
-// Scores both players from the answers the database has revealed so far.
-function setUpDuel(first) {
-  const prompts = duel.state.prompts.map((id) => bank.prompts.find((p) => p.id === id));
-  if (prompts.includes(undefined)) { // the two players have different versions of the game
-    leaveDuel();
-    show(el('h2', {}, 'Your game is out of date'), el('p', {}, 'Refresh the page, then start a new duel.'));
+// Scores everyone from the answers the database has revealed so far.
+function setUpParty(first) {
+  const { state } = party;
+  const prompts = state.prompts.map((id) => bank.prompts.find((p) => p.id === id));
+  if (prompts.includes(undefined)) { // the players have different versions of the game
+    leaveParty();
+    show(el('h2', {}, 'Your game is out of date'), el('p', {}, 'Refresh the page, then start a new party.'));
     return false;
   }
-  art.dressRival(duel.state.rivalSkin);
-  duel.mine = rules.scoreAll(duel.state.mine, prompts, bank.known);
-  duel.theirs = rules.scoreAll(duel.state.theirs, prompts, bank.known);
+  party.players = state.players.map((other) => ({ ...other, ...rules.scoreAll(other.answers, prompts, bank.known) }));
+  party.me = me({ ...state, players: party.players });
+  party.rivals = party.players.filter((other) => other !== party.me);
+  const { results, height, lit } = party.me;
   if (!run) {
-    run = { mode: 'duel', prompts, ...duel.mine };
+    // Their names float above their climbers (art.js moves them).
+    const rivals = party.rivals.map((other) => ({
+      skin: other.skin, colors: SEAT_COLORS[other.seat], tag: el('span', { style: `color:${colorOf(other)}` }, other.name),
+    }));
+    $('tags').replaceChildren(...rivals.map((rival) => rival.tag));
+    run = { mode: 'party', prompts, rivals, results, height, lit };
     $('title').hidden = true;
     $('hud').hidden = false;
-    // After a refresh, put both climbers back without replaying the climb.
+    // After a refresh, put every climber back without replaying the climb.
     replayClimb(run);
-    let total = 0; // one branch at a time, so the rival's whole trail comes back
-    for (const turn of duel.theirs.results) art.setRival(total += turn.metres);
-    showHeight(run.height);
-    duel.restored = first && duel.state.round;
+    party.rivals.forEach((rival, i) => {
+      let total = 0; // one branch at a time, so the rival's whole trail comes back
+      for (const turn of rival.results) art.setRival(i, total += turn.metres);
+    });
+    showHeight(height);
+    party.restored = first && state.round;
   }
-  Object.assign(run, duel.mine);
-  $('progress').textContent = `${Math.min(duel.state.round + 1, rules.ROUNDS)} of ${rules.ROUNDS}`;
+  Object.assign(run, { results, height, lit });
+  catchUp();
+  $('progress').textContent = `${Math.min(state.round + 1, rules.ROUNDS)} of ${rules.ROUNDS}`;
   return true;
 }
 
-function showWaiting() {
+// An iPhone freezes the game while you use another app, so a round's results may never be shown.
+// This puts everyone where they were before the climb that is shown next, if any.
+function catchUp() {
+  const next = party.step.startsWith('compare') && party.restored !== party.state.round;
+  const before = ({ height, results }) => height - (next ? results.at(-1).metres : 0);
+  party.rivals.forEach((rival, i) => art.setRival(i, before(rival)));
+  const height = before(party.me);
+  if (height === shownHeight) return;
+  art.climbTo(height, 0);
+  showHeight(height);
+}
+
+function showLobby() {
   show(
-    el('h2', {}, 'Your room code'),
-    el('div', { className: 'row' }, el('span', { className: 'code' }, duel.code), copyButton('Copy code', duel.code)),
-    el('p', {}, 'Send it to your friend. They choose Live duel, type the code and join.'),
-    el('p', { className: 'rival', role: 'status' }, 'Waiting for your friend…'),
-    button('Close room', showMenu),
+    el('h2', {}, 'Your party code'),
+    el('div', { className: 'row' }, el('span', { className: 'code' }, party.code), copyButton('Copy code', party.code)),
+    el('p', { id: 'lobby-status', role: 'status' }),
+    el('div', { className: 'row' }, // above the list, so a full party can't push it off a phone screen
+      button('Start the climb', () => { party.starting = true; party.wake?.(); }, { className: 'main start' }),
+      button('Leave party', showMenu)),
+    partyNote(),
+    el('ol', { id: 'members', className: 'board party' }),
+    el('p', { className: 'quiet' }, 'Friends choose Multiplayer, type their name and this code, then join.'),
   );
 }
 
-function showAlmost() {
-  show(
-    el('h2', {}, 'You’re both in the room'),
-    el('p', { role: 'status' }, 'The duel starts as soon as you both have the game open on screen.'),
-    button('Leave', showMenu),
-  );
+// Who is in the lobby, and who can start. Only touches the page when something changed, so a
+// screen reader doesn't repeat itself every second.
+function updateLobby() {
+  const { state } = party;
+  const leader = state.players.find((other) => other.seat === state.leader);
+  const here = state.players.filter((other) => !other.away).length;
+  const mayStart = leader.seat === state.seat;
+  let status = `Waiting for ${leader.name} to start.`;
+  if (here < 2) status = 'Waiting for friends to join…';
+  else if (mayStart) status = state.players.length < 5 ? 'Start when everyone is here.' : 'The party is full. Time to climb!';
+  const rows = state.players.map((other) => {
+    const notes = [other.seat === state.seat && 'you', other === leader && 'leader', other.away && 'away'].filter(Boolean);
+    return el('li', { className: other.seat === state.seat ? 'mine' : '' },
+      el('span', { className: 'dot', style: `color:${colorOf(other)}` }, '■'), el('span', {}, other.name),
+      el('span', { className: 'quiet' }, notes.join(', ')));
+  });
+  const start = box.querySelector('.start');
+  start.hidden = !mayStart;
+  start.disabled = here < 2;
+  const summary = `${status}${rows.map((row) => row.textContent)}`;
+  if (party.lobby === summary && $('members').children.length) return;
+  party.lobby = summary;
+  $('members').replaceChildren(...rows);
+  $('lobby-status').textContent = `${state.players.length} of 5 players. ${status}`;
 }
 
 // Counts down to the next prompt, then moves on without waiting for the next check.
 function countDown(node, text) {
-  const mine = duel;
+  const mine = party;
   let last = 0;
   const tick = () => {
     const left = Math.ceil((mine.startsAt - Date.now()) / 1000);
-    if (duel !== mine || left <= 0) {
+    if (party !== mine || left <= 0) {
       clearInterval(ticking);
-      if (duel === mine) updateDuel();
+      if (party === mine) updateParty();
       return;
     }
     node.textContent = text(left);
@@ -1029,99 +1111,107 @@ function countDown(node, text) {
 function showCountdown() {
   const number = el('p', { className: 'count' });
   show(
-    el('h2', { role: 'status' }, 'Your rival is here'),
-    el('p', {}, 'Same prompts, same clock. Light letters your rival can’t.'),
+    el('h2', { role: 'status' }, `You’re climbing with ${listNames(party.rivals)}`),
+    el('p', {}, 'Same prompts, same clock. Light letters your rivals can’t.'),
     number,
   );
   countDown(number, String);
 }
 
 function showAsk() {
-  const round = duel.state.round;
+  const round = party.state.round;
   const prompt = run.prompts[round];
   showPrompt({
     prompt,
     lit: run.lit,
     seconds: rules.SECONDS,
-    end: duel.startsAt + rules.SECONDS * 1000,
-    extra: rivalNote(),
+    end: party.startsAt + rules.SECONDS * 1000,
+    extra: partyNote(),
     onAnswer: (turn) => {
-      duel.sent = { round, answer: turn.answer ?? '', turn };
+      party.sent = { round, answer: turn.answer ?? '', turn };
       sound.click();
-      updateDuel();
-      duel.wake?.(); // send it now
+      updateParty();
+      party.wake?.(); // send it now
     },
   });
 }
 
 function showLocked() {
   // After a refresh we only know that an answer went in, not what it was.
-  const { turn } = duel.sent ?? {};
+  const { turn } = party.sent ?? {};
   show(
     turn ? turnHeadline(turn) : el('h2', {}, 'Your answer is locked in'),
     turn ? el('p', {}, turnDetail(turn)) : null,
-    rivalNote(),
+    partyNote(),
   );
 }
 
-// Both answers side by side, then the next prompt.
+// Everyone's answer, highest climber first, then the next prompt.
 function showCompare() {
-  const { mine, theirs, state, restored } = duel;
+  const { me, rivals, players, state, restored } = party;
   const last = state.round - 1;
-  const me = mine.results[last], rival = theirs.results[last];
   if (restored !== state.round) {
-    playClimb(me, mine.height);
-    art.setRival(theirs.height);
+    playClimb(me.results[last], me.height);
+    rivals.forEach((rival, i) => art.setRival(i, rival.height));
   }
   $('progress').textContent = `${state.round} of ${rules.ROUNDS}`;
 
-  let headline = 'You match each other';
-  if (me.metres > rival.metres) headline = 'You out-climb your rival';
-  if (me.metres < rival.metres) headline = 'Your rival out-climbs you';
-  const gap = mine.height - theirs.height;
-  let standing = 'You’re level overall.';
-  if (gap > 0) standing = `You lead by ${metres(gap)}.`;
-  if (gap < 0) standing = `You’re ${metres(-gap)} behind.`;
+  const most = Math.max(...players.map(({ results }) => results[last].metres));
+  const best = players.filter(({ results }) => results[last].metres === most);
+  let headline = 'Nobody climbs this time';
+  if (most) headline = `${listNames(best)} ${best.length === 1 && best[0] !== me ? 'climbs' : 'climb'} highest`;
 
   const next = el('p', { className: 'quiet' });
   const over = state.round >= rules.ROUNDS;
-  const done = over ? button('See results', showDuelResults, main) : null;
+  const done = over ? button('See results', showPartyResults, main) : null;
   show(
-    el('h2', { role: 'status', className: me.metres < rival.metres ? 'miss' : '' }, headline),
-    el('div', { className: 'versus' },
-      duelSide('You', me, mine.height), duelSide('Rival', rival, theirs.height)),
-    el('p', {}, over ? 'That was the last prompt.' : standing),
-    rivalNote(),
+    el('h2', { role: 'status', className: best.includes(me) ? '' : 'miss' }, headline),
     over ? done : next,
+    standingsList((other) => {
+      const turn = other.results[last];
+      return [el('small', { className: turn.answer ? '' : 'miss' }, turn.answer ?? 'Miss'),
+        el('small', { style: `color:${rules.LEVELS[turn.level].color}` }, `+${metres(turn.metres)}`)];
+    }),
+    partyNote(),
   );
   if (over) setTimeout(() => done.focus({ preventScroll: true }), 500);
   else countDown(next, (left) => `Next prompt in ${left}`);
 }
-const duelSide = (name, turn, height) => el('section', { className: name === 'You' ? 'you' : 'them' },
-  el('h3', {}, name),
-  el('p', { className: turn.answer ? 'said' : 'said miss' }, turn.answer ?? 'Miss'),
-  el('p', {}, el('span', { style: `color:${rules.LEVELS[turn.level].color}` }, `+${metres(turn.metres)}`),
-    turn.fresh ? `, ${countLetters(turn.fresh.length)}` : ''),
-  el('p', { className: 'quiet' }, `${metres(height)} up`));
 
-function showDuelResults() {
-  const { mine, theirs } = duel;
-  const gap = mine.height - theirs.height;
-  leaveDuel();
+// Everyone in order of height. `details` returns what goes under a player's name and height.
+const standingsList = (details) => el('ol', { className: 'board party' }, ...rules.standings(party.players).map((other) => {
+  const [left, right] = details(other);
+  return el('li', { className: other.seat === party.me.seat ? 'mine' : '' },
+    el('span', { className: `rank r${other.rank}` }, other.rank),
+    el('span', {}, el('span', { style: `color:${colorOf(other)}` }, other.name), left),
+    el('span', { className: 'right' }, metres(other.height), right));
+}));
+
+function showPartyResults() {
+  const { me } = party;
+  const order = rules.standings(party.players);
+  const winners = order.filter(({ rank }) => rank === 1);
+  let headline = `${listNames(winners)} tie at ${metres(winners[0].height)}`;
+  if (winners.length === 1) {
+    headline = `${winners[0].seat === me.seat ? 'You win' : `${winners[0].name} wins`} by ${metres(order[0].height - order[1].height)}`;
+  }
+  const list = standingsList((other) => [el('small', { className: 'quiet' }, rules.lettersLit(other.results)), '']);
+  const rounds = me.results.map((turn, i) => el('li', {},
+    el('span', { className: 'quiet' }, turn.prompt),
+    ...order.flatMap((other) => {
+      const { answer, metres: climbed, level } = other.results[i];
+      return [el('span', {}, el('span', { style: `color:${colorOf(other)}` }, other.name), `: ${answer ?? 'miss'}`),
+        el('span', climbed ? { style: `color:${rules.LEVELS[level].color}` } : { className: 'miss' }, metres(climbed))];
+    })));
+  leaveParty();
   run = null;
   sound.finish();
   $('hud').hidden = true;
-  let headline = `A tie at ${metres(mine.height)}`;
-  if (gap > 0) headline = `You win by ${metres(gap)}`;
-  if (gap < 0) headline = `Your rival wins by ${metres(-gap)}`;
-  const side = (turn, name) => el('span', turn.metres ? { style: `color:${rules.LEVELS[turn.level].color}` } : { className: 'miss' },
-    `${name}: ${turn.answer ?? 'miss'}, ${metres(turn.metres)}`);
   show(
     el('h2', { role: 'status' }, headline),
-    el('p', {}, `You reached ${metres(mine.height)} with ${rules.lettersLit(mine.results)}. Your rival reached ${metres(theirs.height)} with ${rules.lettersLit(theirs.results)}.`),
-    el('div', { className: 'row' }, button('New duel', () => { showMenu(); showDuel(); }, main), button('Menu', showMenu)),
-    el('ol', { className: 'results duel' }, ...mine.results.map((turn, i) => el('li', {},
-      el('span', { className: 'quiet' }, turn.prompt), side(turn, 'You'), side(theirs.results[i], 'Rival')))),
+    list,
+    el('div', { className: 'row' }, button('New party', () => { showMenu(); showMultiplayer(); }, main), button('Menu', showMenu)),
+    el('ol', { className: 'results' }, ...rounds),
   );
 }
 
@@ -1223,7 +1313,7 @@ async function learnNewAnswers() {
   rules.learnAnswers(bank, await db.fetchLearned());
 }
 
-// Replaces the whole bank with the newest one, for duels. "no-cache" asks whether a file has
+// Replaces the whole bank with the newest one, for parties. "no-cache" asks whether a file has
 // changed, and only downloads it again if it has.
 async function getNewestBank() {
   const files = await Promise.all(['prompts.json', 'extras.json'].map((file) => download(file, { cache: 'no-cache' })));
@@ -1256,7 +1346,7 @@ function makeRoomForKeyboard() {
 seen?.addEventListener('resize', makeRoomForKeyboard);
 seen?.addEventListener('scroll', makeRoomForKeyboard); // the iPhone may also push the page up
 
-// Quitting takes two taps, because an endless climb or a duel can't be picked up again.
+// Quitting takes two taps, because an endless climb or a party can't be picked up again.
 let quitTimer = 0;
 function labelQuit(sure) {
   clearTimeout(quitTimer);
@@ -1280,9 +1370,9 @@ try {
   rareAnswers = getRareAnswers();
   rareAnswers.catch(() => {}); // starting a climb shows any problem (whenReady)
   syncQuietly();
-  // Refreshed in the middle of a duel? Go straight back in.
-  const room = load('tok-duel', null, 'sessionStorage');
-  if (room) enterRoom(room);
+  // Refreshed while in a party? Go straight back in.
+  const seat = load('tok-party', null, 'sessionStorage');
+  if (seat) enterParty(seat, false);
   else {
     learnNewAnswers().catch(console.warn); // solo climbs play on without them
     showMenu();

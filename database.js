@@ -1,5 +1,5 @@
 // database.js: talks to the shared Supabase database over the internet.
-// Without it only live duels, leaderboards and online progress stop working. Climbs play offline.
+// Without it only multiplayer, leaderboards and online progress stop working. Climbs play offline.
 
 const API = 'https://kejgysbcsbfqqiupbtom.supabase.co/rest/v1';
 // This key is meant to be public. What it may do is limited by the files in supabase/.
@@ -31,8 +31,8 @@ const callFunction = (name, values) => getJson(`${API}/rpc/${name}`, {
 });
 
 // Wrong answers that research later confirmed as right. The database sends at most 1000 rows at
-// a time, so this keeps asking until a page isn't full. The order is fixed, so that both players
-// in a duel end up with the same list.
+// a time, so this keeps asking until a page isn't full. The order is fixed, so that everyone
+// in a party ends up with the same list.
 const PAGE = 1000;
 export async function fetchLearned() {
   const query = `select=prompt_id,guess,accepted_as&accepted_as=not.is.null&order=prompt_id,guess&limit=${PAGE}`;
@@ -49,23 +49,24 @@ export async function fetchLearned() {
 export const recordWrong = (promptId, guess) =>
   callFunction('record_wrong', { p_prompt: promptId, p_guess: guess }).catch(console.warn);
 
-// A ticket is a secret that proves a name or a duel seat is yours. The game makes it up, not the
+// A ticket is a secret that proves a name or a seat in a party is yours. The game makes it up, not the
 // database: if the reply gets lost on the way, sending the same ticket again still works.
 export function newTicket() {
   const bytes = [...crypto.getRandomValues(new Uint8Array(16))];
   return bytes.map((byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
-// ---------- live duels (the other half of this is in supabase/duels.sql) ----------
+// ---------- multiplayer (the other half of this is in supabase/parties.sql) ----------
 // Each returns an object from the database, or throws if the internet is down.
-export const duelCreate = (promptIds, skin) =>
-  callFunction('duel_create', { p_prompts: promptIds, p_skin: skin });
-export const duelJoin = (code, skin, ticket) =>
-  callFunction('duel_join', { p_code: code, p_skin: skin, p_ticket: ticket });
-export const duelState = ({ code, ticket }) =>
-  callFunction('duel_state', { p_code: code, p_ticket: ticket });
-export const duelAnswer = ({ code, ticket }, round, answer) =>
-  callFunction('duel_answer', { p_code: code, p_ticket: ticket, p_round: round, p_answer: answer });
+export const partyCreate = (promptIds, ticket, name, skin) =>
+  callFunction('party_create', { p_prompts: promptIds, p_ticket: ticket, p_name: name, p_skin: skin });
+export const partyJoin = (code, ticket, name, skin) =>
+  callFunction('party_join', { p_code: code, p_ticket: ticket, p_name: name, p_skin: skin });
+export const partyState = ({ code, ticket }) => callFunction('party_state', { p_code: code, p_ticket: ticket });
+export const partyStart = ({ code, ticket }) => callFunction('party_start', { p_code: code, p_ticket: ticket });
+export const partyAnswer = ({ code, ticket }, round, answer) =>
+  callFunction('party_answer', { p_code: code, p_ticket: ticket, p_round: round, p_answer: answer });
+export const partyLeave = ({ code, ticket }) => callFunction('party_leave', { p_code: code, p_ticket: ticket });
 
 // ---------- leaderboards (the other half is in supabase/leaderboard.sql) ----------
 // `day` is a date like "2026-12-14" for that daily board, or null for the endless one.

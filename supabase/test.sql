@@ -1,4 +1,4 @@
--- Checks the rules in schema.sql, duels.sql and leaderboard.sql on the real database.
+-- Checks the rules in schema.sql, leaderboard.sql and parties.sql on the real database.
 -- Paste it into the SQL Editor on supabase.com after changing any of them. It ends with
 -- "All database checks passed", or stops at the first check that fails.
 --
@@ -8,45 +8,82 @@ begin;
 do $$
 declare
   ids text[] := array(select distinct prompt_id from public.answer_counts limit 7);
-  room json; guest json; s json; fox json; owl json; ticket uuid;
-  code text; h uuid; g uuid;
+  t uuid[] := array(select gen_random_uuid() from generate_series(1, 6)); -- the party players' tickets
+  s json; fox json; owl json; ticket uuid;
+  code text; this_party text; -- the same code, for updates where "code" would mean the column
 begin
-  -- ---------- live duels ----------
-  room := public.duel_create(ids, 'saint');
-  code := room->>'code'; h := (room->>'ticket')::uuid;
-  s := public.duel_state(code, h);
-  assert s->>'prompts' is null, 'the host sees the prompts before anyone has joined';
-  guest := public.duel_join(code, 'ghostfire'); g := (guest->>'ticket')::uuid;
-  assert public.duel_join(code)->>'error' = 'full', 'a third player got in';
-  assert public.duel_join(code, 'ghostfire', g)->>'ticket' = g::text, 'a guest whose reply got lost is locked out';
-  assert public.duel_state(code, gen_random_uuid())->>'error' = 'missing', 'a stranger can watch a duel';
-
-  assert public.duel_state(code, g)->>'rivalSkin' = 'saint', 'the guest sees the wrong skin on the host';
-  assert public.duel_state(code, h)->>'rivalSkin' = 'ghostfire', 'the host sees the wrong skin on the guest';
+  -- ---------- parties ----------
+  code := public.party_create(ids, t[1], 'Ann', 'saint')->>'code'; this_party := code;
+  s := public.party_start(code, t[1]);
+  assert s->>'startsIn' is null, 'a party of one can start';
+  assert public.party_join(code, t[2], 'ann', 'scarf')->>'error' = 'taken', 'two players have the same name';
+  assert public.party_join(code, t[2], 'sh1t_lord', 'scarf')->>'error' = 'rude', 'a rude name was allowed';
   begin
-    perform public.duel_create(ids, 'Not a skin!');
-    assert false, 'a skin name with symbols was allowed';
+    perform public.party_join(code, t[2], '', 'scarf');
+    assert false, 'a player without a name got in';
   exception when check_violation then null; -- refused, as it should be
   end;
+  for i in 2..5 loop
+    assert public.party_join(code, t[i], 'Player_' || i, 'ghostfire')->>'code' = code, 'a seat is missing';
+  end loop;
+  assert public.party_join(code, t[6], 'Sixth', 'scarf')->>'error' = 'full', 'a sixth player got in';
+  assert public.party_join(code, t[5], 'Player_5', 'scarf')->>'code' = code, 'a player whose reply got lost is locked out';
+  assert public.party_state(code, t[6])->>'error' = 'missing', 'a stranger can watch a party';
 
-  perform public.duel_state(code, h); -- both are here now, so this starts the countdown
-  s := public.duel_answer(code, h, 0::smallint, 'too early');
-  assert not (s->>'answered')::boolean, 'an answer counted during the countdown';
+  -- Leaving frees a seat, and so does being gone for long.
+  perform public.party_leave(code, t[5]);
+  assert public.party_join(code, t[6], 'Sixth', 'scarf')->>'code' = code, 'the seat of someone who left stays taken';
+  update public.party_players p set seen_at = now() - interval '4 minutes' where p.ticket = t[6];
+  assert public.party_join(code, t[5], 'Fifth', 'scarf')->>'code' = code, 'the seat of someone long gone stays taken';
 
-  update public.duels d set starts_at = now() - interval '5 seconds' where d.code = room->>'code';
-  perform public.duel_answer(code, h, 0::smallint, 'lion');
-  perform public.duel_answer(code, h, 0::smallint, 'zebra'); -- only the first answer counts
-  s := public.duel_state(code, g);
-  assert (s->>'rivalAnswered')::boolean, 'the guest is not told that the host has answered';
-  assert s->>'theirs' = '[]' and s::text not like '%lion%', 'the guest can see the answer early';
+  -- The first player is the leader. After 3 minutes away, the next one is.
+  assert (public.party_state(code, t[2])->>'leader')::int = 0, 'the creator is not the leader';
+  assert public.party_start(code, t[2])->>'startsIn' is null, 'anyone can start the climb';
+  update public.party_players p set joined_at = now() + interval '1 second' where p.code = this_party and p.seat > 1;
+  update public.party_players p set seen_at = now() - interval '2 minutes' where p.ticket = t[1];
+  assert (public.party_state(code, t[2])->>'leader')::int = 0, 'the creator lost the party while inviting friends';
+  update public.party_players p set seen_at = now() - interval '4 minutes' where p.ticket = t[1];
+  assert (public.party_state(code, t[2])->>'leader')::int = 1, 'nobody can start when the leader is gone';
+  s := public.party_state(code, t[1]);
+  assert (s->>'leader')::int = 0 and s->>'prompts' is null, 'the prompts can be seen in the lobby';
 
-  s := public.duel_answer(code, g, 0::smallint, 'fox');
-  assert (s->>'round')::int = 1, 'the duel did not move on after both answers';
-  assert s->'theirs'->>0 = 'lion' and s->'mine'->>0 = 'fox', 'the revealed answers are wrong';
+  -- Starting leaves out whoever closed the game, and lets nobody else in.
+  update public.party_players p set seen_at = now() - interval '181 seconds' where p.ticket = t[5];
+  s := public.party_start(code, t[1]);
+  assert (s->>'startsIn')::numeric = 5 and json_array_length(s->'players') = 4, 'the climb did not start with four players';
+  assert public.party_join(code, t[6], 'Sixth', 'scarf')->>'error' = 'started', 'someone joined after the start';
+  assert s->'players'->0->>'skin' = 'saint' and s->'players'->1->>'name' = 'Player_2', 'names or skins are mixed up';
+  s := public.party_answer(code, t[1], 0::smallint, 'too early');
+  assert not (s->'players'->0->>'answered')::boolean, 'an answer counted during the countdown';
 
-  update public.duels d set starts_at = now() - interval '28 seconds' where d.code = room->>'code';
-  s := public.duel_answer(code, h, 1::smallint, 'too late');
-  assert (s->>'round')::int = 2 and s->'mine'->>1 = '', 'a late answer counted';
+  update public.parties p set starts_at = now() - interval '5 seconds' where p.code = this_party;
+  perform public.party_answer(code, t[1], 0::smallint, 'lion');
+  perform public.party_answer(code, t[1], 0::smallint, 'zebra'); -- only the first answer counts
+  perform public.party_answer(code, t[2], 0::smallint, 'owl');
+  s := public.party_answer(code, t[3], 0::smallint, 'fox');
+  assert (s->>'round')::int = 0 and (s->'players'->0->>'answered')::boolean, 'the round did not wait for the last player';
+  assert s::text not like '%lion%', 'an answer can be seen early';
+  s := public.party_answer(code, t[4], 0::smallint, 'bee');
+  assert (s->>'round')::int = 1 and (s->>'startsIn')::numeric = 8, 'the climb did not move on after every answer';
+  assert s->'players'->0->'answers'->>0 = 'lion' and s->'players'->3->'answers'->>0 = 'bee', 'the revealed answers are wrong';
+
+  -- Nobody waits for a player who left, but everyone still here gets their time.
+  update public.parties p set starts_at = now() - interval '5 seconds' where p.code = this_party;
+  perform public.party_leave(code, t[4]);
+  perform public.party_answer(code, t[1], 1::smallint, 'lion');
+  s := public.party_answer(code, t[2], 1::smallint, 'owl');
+  assert (s->>'round')::int = 1, 'the round ended while someone was still thinking';
+  s := public.party_answer(code, t[3], 1::smallint, 'fox');
+  assert (s->>'round')::int = 2 and s->'players'->3->'answers'->>1 = '', 'the party waited for someone who left';
+  assert (s->'players'->3->>'away')::boolean, 'nobody is told that a player left';
+
+  update public.parties p set starts_at = now() - interval '28 seconds' where p.code = this_party;
+  s := public.party_answer(code, t[1], 2::smallint, 'too late');
+  assert (s->>'round')::int = 3 and s->'players'->0->'answers'->>2 = '', 'a late answer counted';
+
+  code := public.party_create(ids, t[6], 'Alone', 'scarf')->>'code';
+  perform public.party_leave(code, t[6]);
+  assert public.party_join(code, t[1], 'Ann', 'scarf')->>'error' = 'missing', 'an empty party stays open';
 
   -- ---------- leaderboards ----------
   fox := public.leaderboard_join('zz_test_fox'); ticket := (fox->>'ticket')::uuid;

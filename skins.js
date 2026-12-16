@@ -12,9 +12,8 @@ const SPRITE_COLORS = {
 };
 const EMERALD = { ...SPRITE_COLORS, r: '#3dff9a', R: '#0f9a5c', b: '#1c6b5a', B: '#4fc7a0', c: '#2b3a5c', C: '#5f7fb8' };
 const GOLDEN = { ...SPRITE_COLORS, r: '#ffd75e', R: '#c98a1e', b: '#7a2440', B: '#c9506a', c: '#e8e2f5', C: '#ffffff' };
-const GHOST_COLORS = { // a friend's climber wears violet
-  ...SPRITE_COLORS, r: '#cf7bff', R: '#6527b0', b: '#6a3fb0', B: '#a77bff', c: '#6527b0', C: '#cf7bff',
-};
+// In a party every seat has its own color, light and dark.
+export const SEAT_COLORS = [['#ff9d5c', '#a8461f'], ['#cf7bff', '#7a35c8'], ['#7dff9a', '#1f8a4c'], ['#ffe066', '#a8801a'], ['#ff8fc7', '#b0357a']];
 const STAND = [
   '....kkkkkk....',
   '...kcCCCcck...',
@@ -1176,4 +1175,6 @@ export const SKINS = [
   makeSkin({ id: 'nova', name: 'Nova Android', climbs: 17, half: ANDROID, kneel: ANDROID_KNEEL, darker: 'Ww wv CB Bb', arm: [13, 23, 6, 5], legs: 99,
     head: 12, light: '#0b49c8', aura: '#1238a8', effect: drawNova, pulse: '#ffffff', thuds: true, leaps: leapNova, lands: landNova, marks: crater, colors: NOVA_COLORS }),
 ];
-export const VIOLET_SCARF = { ...SCARF, colors: GHOST_COLORS }; // a rival in the red scarf
+// What a rival in a party wears. The red scarf becomes a scarf in the color of their seat.
+export const rivalLook = (id, [light, dark]) => SKINS.slice(1).find((skin) => skin.id === id)
+  ?? { ...SCARF, colors: { ...SPRITE_COLORS, r: light, R: dark, b: dark, B: light, c: dark, C: light } };

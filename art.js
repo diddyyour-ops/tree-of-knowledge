@@ -11,7 +11,7 @@ import { LEVELS, ZONES } from './rules.js';
 import { clamp, mix, hash, noise, makeCanvas, glow, drawSprite, pixelBuffer, shade, clump } from './pixels.js';
 import { MOUNTAIN } from './mountain.js';
 import { CITY } from './city.js';
-import { SKINS, VIOLET_SCARF, CUT, drawClimber } from './skins.js';
+import { SKINS, CUT, rivalLook, drawClimber } from './skins.js';
 
 const METRES_PER_PIXEL = 2.92; // puts the treetop at about 6,500 m
 const CHUNK = 256;        // the tree is painted in slices this tall, only when needed
@@ -26,7 +26,7 @@ const CLOUD = ['#1c1d5c', '#2b2f85', '#4450b5', '#7686e0', '#a9b8ff', '#dfe8ff']
 const SKY = ['#1d2270', '#171958', '#120f42', '#0e0b33', '#0a0825', '#07061a', '#05040f'];
 const SOIL = ['#07061a', '#0c0a26', '#120f35', '#1a1647'];
 
-let skin = SKINS[0], rivalSkin = VIOLET_SCARF;
+let skin = SKINS[0];
 
 // ---------- the world ----------
 
@@ -45,14 +45,22 @@ let fireworks;             // bursts waiting to go off: { wait, x, up, color }
 let show = null;           // the light show after a landing: { age, level, color, x, up }
 let leaves;
 let before = null;         // the last picture of the old scene, fading out over the new one: { picture, age }
-// `climber` is you and `ghost` is the rival in a duel. Each has { up, x, side }, plus a `jump`
+// `climber` is you and `ghosts` are the rivals in a party. Each has { up, x, side }, plus a `jump`
 // while in the air and a `landing` for a moment after it. You also get a `fall` after your last slip.
-let climber, ghost;
-let trail;                 // every branch either of them has landed on
+// A ghost also has its `look`, its `colors` [light, dark], the `tag` with its name on the page, and
+// an `offset`: how far from the middle of a branch it stands, so rivals at one height don't overlap.
+let climber, ghosts = [];
+let trail;                 // every branch any of them has landed on
 
 let floorTop = null;       // on the menu: a function that says where the top of the box is
 let foot = null;           // the row that gives, or null while climbing
-const footLine = () => foot ?? Math.round(H * (W < 250 ? 0.44 : 0.5)); // screen row for the feet
+const footLine = () => foot ?? Math.round(H * footShare()); // screen row for the feet
+function footShare() {
+  // In a party the box lists everyone, so on phones the climbers stand higher to stay above it.
+  if (ghosts.length && H <= 225) return 0.28; // sideways
+  if (W < 250) return ghosts.length ? 0.34 : 0.44;
+  return 0.5;
+}
 // Scores past the top of the tree stay at its tip.
 const toUp = (metres) => Math.min(metres / METRES_PER_PIXEL, endless ? Infinity : TREE_TOP - 20);
 const screenY = (up) => Math.round(footLine() + camera - up);
@@ -65,6 +73,8 @@ function trunkHalf(up) {
 // The climber stands on a branch this far out from the bark.
 const reach = () => (W < 250 ? 18 : 28);
 const perchX = (up, side) => Math.round(trunkX(up) + side * (trunkHalf(up) + reach()));
+// The same for a rival, kept in view on phones, where the trunk's foot is almost as wide as the screen.
+const rivalX = (up, offset) => Math.min(perchX(up, 1), W - 10 - reach()) + offset;
 
 function branch(index) {
   const up = 95 + index * 56 + hash(index, 1) * 22;
@@ -258,7 +268,7 @@ function resize() {
   const widthChanged = width !== W;
   // Keep everyone the same distance from the trunk, which stays in the middle.
   const shift = W ? (width - W) / 2 : 0;
-  for (const spot of [climber, ghost].flatMap((who) => [who, who?.landing, who?.jump?.from, who?.jump?.to, who?.fall?.from]).concat(trail)) if (spot) spot.x += shift;
+  for (const spot of [climber, ...ghosts].flatMap((who) => [who, who?.landing, who?.jump?.from, who?.jump?.to, who?.fall?.from]).concat(trail)) if (spot) spot.x += shift;
   W = canvas.width = width;
   H = canvas.height = height;
   if (widthChanged) chunks = new Map(); // a phone keyboard only changes the height
@@ -298,13 +308,13 @@ function drawPerch(spot, grown = 1) {
   const image = spot.perch, shown = Math.round(image.width * grown);
   if (!shown) return;
   const y = screenY(spot.up) - STAND_ROW;
-  const root = Math.round(spot.x - spot.side * (reach() + 8)); // where it leaves the trunk
+  const root = Math.round(spot.x - (spot.offset ?? 0) - spot.side * (reach() + 8)); // where it leaves the trunk
   if (spot.side > 0) ctx.drawImage(image, 0, 0, shown, image.height, root, y, shown, image.height);
   else ctx.drawImage(image, image.width - shown, 0, shown, image.height, root - shown + 1, y, shown, image.height);
 }
 
-// Duels only: a tiny tree down the left side with both climbers' heads on it, because
-// the two of them are often too far apart to fit on the screen together.
+// Parties only: a tiny tree down the left side with every climber's head on it, because
+// they are often too far apart to fit on the screen together.
 function drawRail() {
   const top = Math.round(H * 0.17);
   // On a phone your climber stands right beside the bar, so it ends above their head.
@@ -315,7 +325,24 @@ function drawRail() {
   ctx.fillStyle = '#5ff0ff';
   ctx.fillRect(20, top, 1, bottom - top);
   drawSprite(ctx, skin.stand.slice(0, skin.head), 9, row(climber.up) + 3, skin.colors, false);
-  drawSprite(ctx, rivalSkin.stand.slice(0, rivalSkin.head), 33, row(ghost.up) + 3, rivalSkin.colors, true);
+  ghosts.forEach(({ up, look }, i) => // side by side a little, or level heads would hide each other
+    drawSprite(ctx, look.stand.slice(0, look.head), 33 + i * 5, row(up) + 3, look.colors, true));
+}
+
+// Keeps each rival's name above their head. Names that would overlap are stacked.
+function moveTags() {
+  const scaleX = canvas.clientWidth / W, scaleY = canvas.clientHeight / H;
+  const placed = [];
+  for (const { x, up, look, tag } of [...ghosts].sort((a, b) => a.up - b.up)) {
+    const half = tag.offsetWidth / 2, tall = tag.offsetHeight;
+    const middle = clamp(x * scaleX, half + 8, canvas.clientWidth - half - 8);
+    let bottom = (screenY(up) - look.stand.length - 6) * scaleY;
+    for (const other of placed) {
+      if (Math.abs(other.middle - middle) < other.half + half && Math.abs(other.bottom - bottom) < tall) bottom = other.bottom - tall;
+    }
+    placed.push({ middle, half, bottom });
+    tag.style.transform = `translate(${Math.round(middle - half)}px, ${Math.round(bottom - tall)}px)`;
+  }
 }
 
 // The light show behind a good landing: beams turning around the climber, and a wave of
@@ -395,7 +422,7 @@ function drawFall({ x, up, fall }, look, aura, time) {
   }
 }
 
-// Draws you or the rival, with the jump or landing they are in the middle of.
+// Draws you or a rival, with the jump or landing they are in the middle of.
 function drawFigure(who, look, aura, time) {
   if (who.fall?.t > 0) { drawFall(who, look, aura, time); return; }
   const { jump, landing } = who;
@@ -496,7 +523,8 @@ function draw(time) {
     spot.marks?.(ctx, spot.x, y);
   }
 
-  if (ghost) drawFigure(ghost, rivalSkin, '#9a3fe0', time + 400); // violet, to tell two matching skins apart
+  // Lit in the color of their seat, to tell matching skins apart.
+  ghosts.forEach((ghost, i) => drawFigure(ghost, ghost.look, ghost.colors[1], time + 400 * (i + 1)));
   if (show) drawShow();
 
   drawFigure(climber, skin, skin.aura ?? '#3a4fb0', time);
@@ -517,7 +545,7 @@ function draw(time) {
     ctx.fillRect(Math.round(leaf.x), screenY(leaf.up), leaf.size, 1);
   }
   drawClouds(time, true);
-  if (ghost) drawRail();
+  if (ghosts.length) { drawRail(); moveTags(); }
 
   // Painting a slice is slow enough to see, so while the climber rests, get the next
   // ones ready: one per frame, as high as the longest possible jump can reach.
@@ -594,7 +622,7 @@ function frame(time) {
   if (top !== null) foot = Math.max(30, Math.round(top * H / canvas.clientHeight));
 
   if (fly(climber, seconds, skin)) land();
-  if (ghost && fly(ghost, seconds, rivalSkin)) touchDown(ghost, rivalSkin);
+  for (const ghost of ghosts) if (fly(ghost, seconds, ghost.look)) touchDown(ghost, ghost.look);
   climber.slip = Math.max(0, climber.slip - seconds);
   tumble(seconds);
 
@@ -685,11 +713,6 @@ export function wearSkin(id) {
   return skin.id;
 }
 
-// The same for the rival in a duel, except that their scarf is violet.
-export function dressRival(id) {
-  rivalSkin = SKINS.slice(1).find((s) => s.id === id) ?? VIOLET_SCARF;
-}
-
 // A small still picture of a skin, for the Customize screen.
 export function skinPicture(look) {
   const picture = makeCanvas(60, 52);
@@ -712,7 +735,7 @@ export function travelTo(id) {
     world = next;
     chunks = new Map();
     paintBackdrops();
-    for (const spot of [...trail, climber.jump?.to, ghost?.jump?.to]) {
+    for (const spot of [...trail, climber.jump?.to, ...ghosts.map((ghost) => ghost.jump?.to)]) {
       if (spot?.perch) spot.perch = paintPerch(spot.side, spot.color, spot.up);
     }
   }
@@ -731,8 +754,9 @@ export function mapPicture(map) {
   return picture;
 }
 
-// Puts the climber back on the ground. In a duel the rival's climber stands there too.
-export function resetScene({ isEndless = false, hasRival = false } = {}) {
+// Puts the climber back on the ground. In a party the rivals stand there too: each is
+// { skin, colors, tag }, see `ghosts`.
+export function resetScene({ isEndless = false, rivals = [] } = {}) {
   if (isEndless !== endless) chunks = new Map(); // the two trees have different shapes
   endless = isEndless;
   keepPicture();
@@ -743,7 +767,10 @@ export function resetScene({ isEndless = false, hasRival = false } = {}) {
   fireworks = [];
   show = null;
   camera = 0;
-  ghost = hasRival ? { up: 0, x: perchX(0, 1), side: 1 } : null;
+  ghosts = rivals.map(({ skin: id, colors, tag }, i) => {
+    const offset = rivals.length > 1 ? Math.round((i / (rivals.length - 1) * 2 - 1) * reach()) : 0;
+    return { up: 0, x: rivalX(0, offset), side: 1, offset, look: rivalLook(id, colors), colors, tag };
+  });
 }
 
 // Puts the climber's feet on something on the page, like the menu's box, so it never hides them.
@@ -755,24 +782,26 @@ export function standOn(top) {
 
 // Starts a jump to the branch at `up`.
 function leapTo(who, up, side, color, more) {
-  const to = { up, side, x: perchX(up, side), color, perch: paintPerch(side, color, up), ...more };
+  const { offset } = who;
+  const to = { up, side, offset, x: who === climber ? perchX(up, side) : rivalX(up, offset), color, perch: paintPerch(side, color, up), ...more };
   who.jump = { from: { up: who.up, x: who.x }, to, age: 0, hook: 0, t: 0, flip: to.x < who.x };
 }
 
-// Sends the rival's climber to their new total height. They stay put if it has not changed.
-export function setRival(totalMetres) {
-  if (ghost.jump) touchDown(ghost, rivalSkin);
+// Sends a rival (by number) to their new total height. They stay put if it has not changed.
+export function setRival(i, totalMetres) {
+  const ghost = ghosts[i];
+  if (ghost.jump) touchDown(ghost, ghost.look);
   const up = toUp(totalMetres);
   if (up === ghost.up) return;
-  leapTo(ghost, up, 1, '#cf7bff');
-  if (calm.matches) touchDown(ghost, rivalSkin);
+  leapTo(ghost, up, 1, ghost.colors[0]);
+  if (calm.matches) touchDown(ghost, ghost.look);
 }
 
 // Sends the climber up to a new total height. onLand runs when the feet touch down.
 export function climbTo(totalMetres, level, onLand) {
   if (climber.jump) land(); // finish the last jump at once if the player is very quick
-  // With a rival on the right-hand side, stay on the left so they never overlap.
-  leapTo(climber, toUp(totalMetres), ghost ? -1 : -climber.side, LEVELS[level].color, { onLand, level });
+  // With rivals on the right-hand side, stay on the left so they never overlap.
+  leapTo(climber, toUp(totalMetres), ghosts.length ? -1 : -climber.side, LEVELS[level].color, { onLand, level });
   if (calm.matches) land();
 }
 

@@ -262,7 +262,7 @@ button small { display: block; font-size: 1.25rem; color: #d5dbff; }
 .skins button { padding: 0.4rem 0.25rem 0.7rem; }
 .skins button[aria-pressed="true"] { --face: #17799f; --light: #7ff6ff; --dark: #0b3f5c; }
 .skins canvas { display: block; width: 100%; max-width: 144px; margin: 0 auto 0.4rem; image-rendering: pixelated; }
-.skins button:disabled { --face: #17133a; --light: #35277a; --dark: #0e0a30; cursor: not-allowed; filter: none; transform: none; }
+button:disabled { --face: #17133a; --light: #35277a; --dark: #0e0a30; cursor: not-allowed; filter: none; transform: none; }
 .skins button:disabled canvas { filter: grayscale(1) brightness(0.45); }
 #box h3 { font-size: 1.625rem; font-weight: 400; line-height: 1; color: var(--sap); }
 .maps { grid-template-columns: repeat(auto-fill, minmax(7rem, 1fr)); }
@@ -377,16 +377,32 @@ form { position: relative; }
 }
 .key { display: flex; flex-wrap: wrap; gap: 0 1.25rem; font-size: 1.25rem; }
 
-/* Duels */
-.rival { color: #cf7bff; }
-.rival:empty { display: none; }
+/* Multiplayer */
+#party-note { color: #cf9bff; }
+#party-note:empty, #lobby-status:empty, .miss:empty, .quiet:empty { display: none; }
 .count { font-size: 5rem; line-height: 1; color: var(--sap); }
-.versus { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
-.versus section { padding: 0.6rem 0.75rem; background: #100e2b; border-top: var(--edge) solid var(--scarf); overflow-wrap: anywhere; }
-.versus .them { border-color: #cf7bff; }
-.versus h3 { font-size: 1.25rem; font-weight: 400; color: var(--mist); }
-.said { font-size: 1.75rem; line-height: 1.05; }
-.results.duel li { grid-template-columns: 1fr 1fr; }
+.board small { display: block; font-size: 1.25rem; line-height: 1.1; overflow-wrap: anywhere; }
+.board .right { text-align: right; white-space: nowrap; }
+/* Narrow first column and a name that may wrap, so a long name can't push the height off a small phone. */
+.board.party li { grid-template-columns: 1.25rem minmax(0, 1fr) auto; gap: 0 0.5rem; padding-block: 0.2rem; line-height: 1.1; overflow-wrap: anywhere; }
+@media (min-width: 500px) { /* answer beside the name, so five players don't cover the climber */
+  .board.party li > span:not(.rank, .dot) { display: flex; gap: 0 1rem; align-items: baseline; }
+}
+@media (max-height: 450px) { /* sideways: all five players fit without scrolling */
+  .board.party li { padding-block: 0; }
+  #box:has(> .party) { --pad: 0.6rem; max-height: 74dvh; }
+  #box:has(> .party) > * + * { margin-top: 0.4rem; }
+}
+.dot { font-size: 1.25rem; align-self: center; }
+#tags { position: fixed; inset: 0; overflow: hidden; pointer-events: none; }
+#tags span {
+  position: absolute;
+  top: 0;
+  left: 0;
+  font-size: 1.25rem;
+  line-height: 1;
+  text-shadow: 0 2px 0 #000, 2px 0 0 #000, -2px 0 0 #000, 0 -2px 0 #000;
+}
 
 /* Leaderboards */
 .board { list-style: none; padding: 0; }

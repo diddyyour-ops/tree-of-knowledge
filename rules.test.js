@@ -135,6 +135,11 @@ test('scoring a list matches scoring turn by turn', () => {
   assert.deepEqual([height, lit], [1200, 'filnox']);
 });
 
+test('a party is ranked by height, and level players share a place', () => {
+  const order = R.standings([{ name: 'a', height: 300 }, { name: 'b', height: 900 }, { name: 'c', height: 300 }, { name: 'd', height: 0 }]);
+  assert.deepEqual(order.map(({ name, rank }) => name + rank), ['b1', 'a2', 'c2', 'd4']);
+});
+
 test('the best answer really is the best', () => {
   const p = get('fast-animals');
   const best = R.metresFor(R.freshLetters(R.bestAnswer(p, 'aeiou'), 'aeiou'));
@@ -178,9 +183,9 @@ test('getting close to a full keyboard is announced once, at the right moment', 
   assert.equal(R.milestone({ full: true, fresh: 'x', lit: '' }), '');
 });
 
-test('room codes are tidied and junk is refused', () => {
-  assert.equal(R.parseRoomCode(' kqxt '), 'KQXT');
-  for (const junk of ['', 'KQX', 'KQXTT', 'KAXT', 'K1XT']) assert.equal(R.parseRoomCode(junk), null);
+test('party codes are tidied and junk is refused', () => {
+  assert.equal(R.parsePartyCode(' kqxt '), 'KQXT');
+  for (const junk of ['', 'KQX', 'KQXTT', 'KAXT', 'K1XT']) assert.equal(R.parsePartyCode(junk), null);
 });
 
 test('a new endless climb starts with prompts you have not seen lately', () => {
@@ -233,7 +238,7 @@ test('researched answers join the bank as new answers or as spellings', () => {
   ];
   R.learnAnswers(fresh, rows);
   const once = structuredClone(p);
-  R.learnAnswers(fresh, rows); // every duel fetches the list again, which must change nothing
+  R.learnAnswers(fresh, rows); // every party fetches the list again, which must change nothing
   assert.deepEqual(p, once);
   const named = (text) => R.findAnswer(text, p, fresh.known)?.answer.name;
   assert.equal(p.answers.length, size + 1);

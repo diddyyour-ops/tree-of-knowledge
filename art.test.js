@@ -24,26 +24,33 @@ globalThis.addEventListener = () => {};
 globalThis.requestAnimationFrame = (frame) => { nextFrame = frame; };
 
 const art = await import('./art.js');
-const { SKINS } = await import('./skins.js');
+const { SKINS, SEAT_COLORS } = await import('./skins.js');
 const { ZONES } = await import('./rules.js');
 
 let clock = 0;
 const play = (seconds) => { for (let i = 0; i < seconds * 30; i++) nextFrame(clock += 1000 / 30); };
 
-test('every skin can stand, jump and land, as you and as your rival', () => {
+// What main.js passes in for `count` rivals who all wear the same skin.
+const rivals = (count, skin) => SEAT_COLORS.slice(0, count)
+  .map((colors) => ({ skin, colors, tag: { style: {}, offsetWidth: 60, offsetHeight: 20 } }));
+
+test('every skin can stand, jump and land, as you and as four rivals', () => {
   for (const { id } of SKINS) {
     assert.equal(art.wearSkin(id), id);
-    art.dressRival(id);
-    art.resetScene({ hasRival: true });
+    const party = rivals(4, id);
+    art.resetScene({ rivals: party });
     let landed = 0;
     for (const height of [300, 1500, 6500]) {
       art.climbTo(height, 5, () => landed++);
-      art.setRival(height + 100);
+      for (let i = 0; i < 4; i++) art.setRival(i, height + 100);
       play(3);
     }
     art.slip();
     play(1);
     assert.equal(landed, 3, id);
+    // Rivals at the same height: every name can still be read.
+    assert.equal(new Set(party.map(({ tag }) => tag.style.transform)).size, 4, id);
+    for (const { tag } of party) assert.doesNotMatch(tag.style.transform, /NaN/);
   }
   assert.ok(drawn > 1000);
 });
@@ -84,10 +91,10 @@ test('every map can be climbed to the top, fallen down and swapped in the middle
     assert.ok(art.mapPicture(art.MAPS.find((map) => map.id === id)));
     for (const isEndless of [false, true]) {
       art.travelTo(id);
-      art.resetScene({ isEndless, hasRival: !isEndless });
+      art.resetScene({ isEndless, rivals: isEndless ? [] : rivals(1, 'scarf') });
       for (let height = 400; height <= 7000; height += 600) { // ledges, roofs and the summit
         art.climbTo(height, 2);
-        if (!isEndless) art.setRival(height);
+        if (!isEndless) art.setRival(0, height);
         play(1.5);
       }
       if (isEndless) art.fall();

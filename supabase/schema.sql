@@ -1,4 +1,4 @@
--- The shared database, as set up in Supabase. Live duels are in duels.sql.
+-- The shared database, as set up in Supabase. Parties are in parties.sql.
 -- One row per accepted answer. The game no longer scores by popularity, but this list
 -- is how the database knows which prompts exist, so keep it up to date (see seed.js).
 create table public.answer_counts (

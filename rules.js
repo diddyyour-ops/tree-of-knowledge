@@ -2,8 +2,8 @@
 // There is no drawing and no clicking in here, which makes these functions easy to
 // test (see rules.test.js). Each one takes values in and hands a value back.
 
-export const ROUNDS = 7;             // prompts in a daily climb or a duel
-export const SECONDS = 25;           // time to answer each prompt (duel_state in duels.sql uses it too)
+export const ROUNDS = 7;             // prompts in a daily climb or a party
+export const SECONDS = 25;           // time to answer each prompt (party_state in parties.sql uses it too)
 export const FULL_TREE_BONUS = 1500; // extra metres for lighting all 26 letters
 
 // Endless gets quicker: one second less every 3 prompts, but never under 12.
@@ -354,8 +354,8 @@ export function milestone({ full, fresh, lit }) {
   return passed(13) ? `Halfway! ${lit.length} letters lit` : '';
 }
 
-// Scores a whole list of answers in order, starting from a dark tree. Both players in a
-// duel run this on the same two lists with the same answer bank, so they agree on the score.
+// Scores a whole list of answers in order, starting from a dark tree. Everyone in a
+// party runs this on the same lists with the same answer bank, so they agree on the score.
 export function scoreAll(answers, prompts, known) {
   let lit = '', height = 0;
   const results = answers.map((text, i) => {
@@ -417,9 +417,13 @@ export function localDate(date = new Date()) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
-// Room codes are 4 letters without vowels, so they never spell a word.
+// Puts players in order of height, and gives each a `rank`. Players level with each other share one.
+export const standings = (players) => players.map((player) =>
+  ({ ...player, rank: 1 + players.filter((other) => other.height > player.height).length })).sort((a, b) => a.rank - b.rank);
+
+// Party codes are 4 letters without vowels, so they never spell a word.
 // Returns the tidied code, or null if it can't be one.
-export function parseRoomCode(text) {
+export function parsePartyCode(text) {
   const code = text.trim().toUpperCase();
   return /^[BCDFGHJKLMNPQRSTVWXZ]{4}$/.test(code) ? code : null;
 }

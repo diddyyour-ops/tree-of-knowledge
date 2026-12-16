@@ -1,5 +1,5 @@
 // Run this after adding prompts to prompts.json. The database only has to know that each
-// prompt exists (for duels and for counting wrong answers), so one answer each is enough.
+// prompt exists (for parties and for counting wrong answers), so one answer each is enough.
 //   node supabase/seed.js > supabase/seed.sql
 // then paste seed.sql into the SQL Editor on supabase.com. Existing counts are kept.
 import { readFileSync } from 'node:fs';

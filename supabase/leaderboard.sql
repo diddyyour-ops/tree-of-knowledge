@@ -25,19 +25,24 @@ alter table public.players enable row level security;
 alter table public.scores enable row level security;
 revoke all on public.players, public.scores from anon, authenticated;
 
+-- Others see these names, so ones containing a rude word are refused, also when it is spelled
+-- with numbers or underscores ("sh1t", "s_h_i_t"). A word list never catches everything.
+create or replace function public.rude_name(p_name text) returns boolean language sql immutable set search_path = '' as $$
+  select translate(lower(p_name), '013457_', 'oieast') ~
+    'fuck|shit|cunt|nigg|fagg|bitch|whore|slut|hitler|nazi|porn|penis|vagina|retard|trann[iy]|kike|chink|rapist|pedoph'
+$$;
+revoke all on function public.rude_name(text) from public, anon, authenticated;
+
 -- Claims a name for a ticket. The player's game makes up the ticket, so if our reply gets lost
--- it can ask again and still get its name. Everyone sees these names, so ones containing a rude
--- word are refused, also when it is spelled with numbers or underscores ("sh1t", "s_h_i_t").
--- A word list never catches everything. To remove a player and their scores by hand, run:
+-- it can ask again and still get its name. To remove a player
+-- and their scores by hand, run:
 --   delete from public.players where lower(name) = lower('TheirName');
 -- shortcut: at most 100,000 names, so a spammer can't fill the database; add a limit per
 -- visitor if the cap is ever reached.
-create function public.leaderboard_join(p_name text, p_ticket uuid default gen_random_uuid())
+create or replace function public.leaderboard_join(p_name text, p_ticket uuid default gen_random_uuid())
 returns json language plpgsql security definer set search_path = '' as $$
 begin
-  if translate(lower(p_name), '013457_', 'oieast') ~
-    'fuck|shit|cunt|nigg|fagg|bitch|whore|slut|hitler|nazi|porn|penis|vagina|retard|trann[iy]|kike|chink|rapist|pedoph'
-  then return json_build_object('error', 'rude'); end if;
+  if public.rude_name(p_name) then return json_build_object('error', 'rude'); end if;
   if (select count(*) from public.players) >= 100000 then return json_build_object('error', 'busy'); end if;
   insert into public.players (ticket, name) values (p_ticket, p_name)
   on conflict (ticket) do update set name = excluded.name;
