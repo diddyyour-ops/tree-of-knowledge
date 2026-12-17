@@ -1,5 +1,5 @@
 // art.js: paints the tree and the sky, and moves the climbers (skins.js draws them).
-// The other maps are in mountain.js and city.js.
+// The other maps are in mountain.js, city.js, titan.js, galaxy.js and heaven.js.
 // Everything is drawn by code on a small canvas that CSS stretches to fill the window, which
 // is what makes big pixels.
 //
@@ -9,8 +9,11 @@
 
 import { LEVELS, ZONES } from './rules.js';
 import { clamp, mix, hash, noise, makeCanvas, glow, drawSprite, pixelBuffer, shade, clump } from './pixels.js';
-import { MOUNTAIN } from './mountain.js';
+import { MOUNTAIN, paintLedge } from './mountain.js';
 import { CITY } from './city.js';
+import { TITAN } from './titan.js';
+import { GALAXY } from './galaxy.js';
+import { HEAVEN } from './heaven.js';
 import { SKINS, CUT, rivalLook, drawClimber } from './skins.js';
 
 const METRES_PER_PIXEL = 2.92; // puts the treetop at about 6,500 m
@@ -51,6 +54,10 @@ let before = null;         // the last picture of the old scene, fading out over
 // an `offset`: how far from the middle of a branch it stands, so rivals at one height don't overlap.
 let climber, ghosts = [];
 let trail;                 // every branch any of them has landed on
+// Climbathon only, otherwise null: you and your rivals in order, each in a lane of their own on a
+// wide cliff. In here everyone also has a `lane` number, their `lives`, and a `bubble` on the page.
+let team = null;
+let turn = 0;              // the lane of the player who has to answer
 
 let floorTop = null;       // on the menu: a function that says where the top of the box is
 let foot = null;           // the row that gives, or null while climbing
@@ -73,6 +80,12 @@ function trunkHalf(up) {
 // The climber stands on a branch this far out from the bark.
 const reach = () => (W < 250 ? 18 : 28);
 const perchX = (up, side) => Math.round(trunkX(up) + side * (trunkHalf(up) + reach()));
+// Climbathon: everyone starts high on the cliff, with room below to fall.
+const START = 560;
+const stepTall = () => (W < 300 ? Math.round(W * 0.24) : 45);
+// The outer two stand near the edges of a phone, and the others spread out evenly between them.
+const laneWide = () => Math.min((W - 46) / (team.length - 1), 96);
+const laneX = (lane) => Math.round(W / 2 + (lane - (team.length - 1) / 2) * laneWide());
 // The same for a rival, kept in view on phones, where the trunk's foot is almost as wide as the screen.
 const rivalX = (up, offset) => Math.min(perchX(up, 1), W - 10 - reach()) + offset;
 
@@ -230,11 +243,12 @@ const TREE = {
   farSpeed: 0.55,                        // how fast the far background sinks while you climb
   stars: () => 1,                        // how bright they are at this height
   half: (up) => trunkHalf(up),           // half the width of what you climb
+  // `floats` (galaxy.js, heaven.js) means nothing connects the branches to the middle
   paintChunk: paintTree, paintPerch: paintBranch, paintFar: paintForest,
   drawLife: drawFireflies,               // whatever moves by itself
 };
-export const MAPS = [TREE, MOUNTAIN, CITY];
-world = TREE;
+export const MAPS = [TREE, MOUNTAIN, CITY, TITAN, GALAXY, HEAVEN];
+let chosen = world = TREE; // `world` is another one during Climbathon
 
 function paintBackdrops() {
   // Sky: 4 pixels wide is enough, because the dither pattern repeats every 4.
@@ -262,17 +276,34 @@ function paintBackdrops() {
 function resize() {
   // The canvas is measured, not the window, because an iPhone keyboard can shrink only the window.
   const { clientWidth, clientHeight } = canvas;
-  const scale = clientWidth < 600 ? 2 : Math.max(2, Math.round(clientHeight / 270));
+  let scale = clientWidth < 600 ? 2 : Math.max(2, Math.round(clientHeight / 270));
+  if (team) scale -= 0.5; // Climbathon looks from further away, for room between the players
   const width = Math.ceil(clientWidth / scale), height = Math.ceil(clientHeight / scale);
   if (width === W && height === H) return;
   const widthChanged = width !== W;
   // Keep everyone the same distance from the trunk, which stays in the middle.
   const shift = W ? (width - W) / 2 : 0;
   for (const spot of [climber, ...ghosts].flatMap((who) => [who, who?.landing, who?.jump?.from, who?.jump?.to, who?.fall?.from]).concat(trail)) if (spot) spot.x += shift;
+  const oldStep = team && stepTall();
   W = canvas.width = width;
   H = canvas.height = height;
   if (widthChanged) chunks = new Map(); // a phone keyboard only changes the height
   paintBackdrops();
+  if (team && widthChanged) refitLanes(oldStep);
+}
+
+// Turning a phone changes the lanes, so everyone and every ledge gets a new place.
+function refitLanes(oldStep) {
+  const move = (spot, lane) => {
+    if (!spot) return;
+    spot.x = laneX(lane);
+    spot.up = START + (spot.up - START) / oldStep * stepTall();
+    if (spot.perch) spot.perch = paintLedge(ledgeWide(), spot.color, spot.up);
+  };
+  for (const who of team) {
+    for (const spot of [who, who.landing, who.jump?.from, who.jump?.to, who.fall?.from]) move(spot, who.lane);
+  }
+  for (const spot of trail) move(spot, spot.lane);
 }
 
 // ---------- drawing one frame ----------
@@ -301,13 +332,23 @@ function paintBranch(side, color, stand) {
   return finish();
 }
 
-const paintPerch = (side, color, up) => world.paintPerch(side, color, reach() + 8, up, STAND_ROW);
+const paintPerch = (side, color, up) => world.paintPerch(side, color, reach() + 8, up, STAND_ROW, endless);
 
 // `grown` goes from 0 (nothing) to 1 (full length): the branch slides out of the bark.
 function drawPerch(spot, grown = 1) {
   const image = spot.perch, shown = Math.round(image.width * grown);
   if (!shown) return;
+  if (spot.lane !== undefined) { // a ledge grows from its middle
+    ctx.drawImage(image, (image.width - shown) >> 1, 0, shown, image.height, Math.round(spot.x - shown / 2), screenY(spot.up), shown, image.height);
+    return;
+  }
   const y = screenY(spot.up) - STAND_ROW;
+  if (world.floats) { // it comes flying in from outside, glowing from the speed
+    const away = Math.round((1 - grown) ** 2 * 90), middle = Math.round(spot.x - (spot.offset ?? 0)) + spot.side * away;
+    if (away) glow(ctx, middle + spot.side * 8, y - away + 24, 44, '#ff9a3d', 1 - grown);
+    ctx.drawImage(image, middle - (image.width >> 1), y - away);
+    return;
+  }
   const root = Math.round(spot.x - (spot.offset ?? 0) - spot.side * (reach() + 8)); // where it leaves the trunk
   if (spot.side > 0) ctx.drawImage(image, 0, 0, shown, image.height, root, y, shown, image.height);
   else ctx.drawImage(image, image.width - shown, 0, shown, image.height, root - shown + 1, y, shown, image.height);
@@ -345,6 +386,36 @@ function moveTags() {
   }
 }
 
+// Climbathon: names under the ledges, and what everyone said above their heads.
+function moveLaneTags() {
+  const scaleX = canvas.clientWidth / W, scaleY = canvas.clientHeight / H;
+  const put = (node, x, top) => {
+    const half = node.offsetWidth / 2;
+    const left = clamp(x * scaleX - half, 4, Math.max(4, canvas.clientWidth - half * 2 - 4));
+    node.style.transform = `translate(${Math.round(left)}px, ${Math.round(top)}px)`;
+  };
+  for (const who of team) {
+    const up = who.fall ? who.fall.from.up : who.up, x = laneX(who.lane);
+    put(who.tag, x, (screenY(up) + 15) * scaleY);
+    const top = (screenY(up) - lookOf(who).stand.length - 3) * scaleY - who.bubble.offsetHeight;
+    who.bubble.style.visibility = top < -8 && who.lane !== turn ? 'hidden' : ''; // an old answer never covers a face
+    put(who.bubble, x, Math.max(4, top));
+  }
+}
+
+const HEART = ['.r.r.', 'rrrrr', '.rrr.', '..r..'];
+const LEFT = { r: '#ff5c78' }, LOST = { r: '#2a1830' };
+let hearts = null;
+// Three small hearts. `x` is their middle and `y` the bottom.
+function drawHearts(x, y, lives) {
+  hearts ??= [0, 1, 2, 3].map((left) => {
+    const picture = makeCanvas(19, 4), pen = picture.getContext('2d');
+    for (let i = 0; i < 3; i++) drawSprite(pen, HEART, 2.5 + i * 7, 4, i < left ? LEFT : LOST, false);
+    return picture;
+  });
+  ctx.drawImage(hearts[lives], Math.round(x) - 9, y - 4);
+}
+
 // The light show behind a good landing: beams turning around the climber, and a wave of
 // color racing up the trunk.
 const RAINBOW = ['#ff5c78', '#ffb84d', '#fff1a8', '#7dff9a', '#5ff0ff', '#b08cff', '#f08bff'];
@@ -371,10 +442,10 @@ function drawShow() {
   for (let i = 0; i < 14 + level * 10; i++) {
     const row = up - 20 + age * 260 - i;
     if (!endless && row > TREE_TOP) continue;
-    const half = world.half(row, W, endless) * 0.92;
+    const half = team ? ledgeWide() / 2 + 2 : world.half(row, W, endless) * 0.92;
     ctx.globalAlpha = fade * 0.6 * (1 - i / (14 + level * 10));
     ctx.fillStyle = bands > 1 ? RAINBOW[Math.floor(i / 8) % bands] : color;
-    ctx.fillRect(Math.round(trunkX(row) - half), screenY(row), Math.round(half * 2), 1);
+    ctx.fillRect(Math.round((team ? x : trunkX(row)) - half), screenY(row), Math.round(half * 2), 1);
   }
   // One soft wash of color over the whole scene as the feet touch down.
   ctx.globalAlpha = clamp(1 - age / 0.35, 0, 1) * (0.06 + level * 0.04);
@@ -386,6 +457,7 @@ function drawShow() {
 }
 
 function drawClouds(time, front) {
+  if (endless && world.clouds.airOnly) return; // an endless sea has no surface
   for (let i = 0; i < 16; i++) {
     if ((i % 4 === 0) !== front) continue;
     let up = world.clouds.from + i * world.clouds.gap;
@@ -424,7 +496,10 @@ function drawFall({ x, up, fall }, look, aura, time) {
 
 // Draws you or a rival, with the jump or landing they are in the middle of.
 function drawFigure(who, look, aura, time) {
-  if (who.fall?.t > 0) { drawFall(who, look, aura, time); return; }
+  if (who.fall?.t > 0) {
+    if (!team || who.fall.t < 1) drawFall(who, look, aura, time); // off the cliff means out of sight
+    return;
+  }
   const { jump, landing } = who;
   const x = Math.round(who.x), y = screenY(who.up);
   if (jump) drawPerch(jump.to, clamp(jump.age / 0.4, 0, 1));
@@ -447,10 +522,10 @@ function drawFigure(who, look, aura, time) {
   // branch, then `t` goes from 0 to 1 in the air. `flown` is the seconds since take-off.
   const move = jump && {
     x, y, fromX: Math.round(jump.from.x), fromY: screenY(jump.from.up), charge: jump.hook, t: jump.t, flown: jump.age - HOOK, time,
-    rows: look.leap, flip: jump.flip,
+    rows: look.leap, flip: jump.flip, side: jump.to.side,
   };
   const special = (front) => {
-    if (landing) look.lands?.(ctx, landing.x, screenY(landing.up), landing.age, time, front);
+    if (landing) look.lands?.(ctx, landing.x, screenY(landing.up), landing.age, time, front, landing.side);
     if (move) look.leaps?.(ctx, move, front);
   };
   special(false);
@@ -470,7 +545,7 @@ function drawFigure(who, look, aura, time) {
     // Skins with a `kneel` picture go down on one knee before take-off and after landing.
     const kneels = look.kneel && (jump ? !jump.t : landing?.age < 0.6);
     drawClimber(ctx, kneels ? { ...look, stand: look.kneel } : look, x + shake, y + Math.round(sunk * 36), time, flip,
-      jump && !sunk && !kneels ? 1 : 0, breathe);
+      jump && !sunk && (!kneels || look.kneel === look.leap) ? 1 : 0, breathe, landing?.age);
     ctx.restore();
   }
   special(true);
@@ -512,7 +587,7 @@ function draw(time) {
     ctx.drawImage(chunks.get(i), 0, screenY((i + 1) * CHUNK));
   }
 
-  world.drawLife(ctx, { W, H, camera, screenY }, time);
+  world.drawLife(ctx, { W, H, camera, screenY, endless }, time);
 
   // The trail: every answer grew a branch.
   for (const spot of trail) {
@@ -520,6 +595,7 @@ function draw(time) {
     if (!spot.color || y < -30 || y > H + 30) continue;
     glow(ctx, spot.x, y, 30, spot.color, 0.45 + Math.sin(time / 600 + spot.up) * 0.1);
     drawPerch(spot);
+    if (team?.[spot.lane].home === spot) drawHearts(spot.x, y + 9, team[spot.lane].lives);
     spot.marks?.(ctx, spot.x, y);
   }
 
@@ -545,7 +621,8 @@ function draw(time) {
     ctx.fillRect(Math.round(leaf.x), screenY(leaf.up), leaf.size, 1);
   }
   drawClouds(time, true);
-  if (ghosts.length) { drawRail(); moveTags(); }
+  if (team) moveLaneTags();
+  else if (ghosts.length) { drawRail(); moveTags(); }
 
   // Painting a slice is slow enough to see, so while the climber rests, get the next
   // ones ready: one per frame, as high as the longest possible jump can reach.
@@ -568,8 +645,8 @@ function fly(who, seconds, look) {
   jump.hook = clamp(jump.age / HOOK, 0, 1);
   const t = jump.t = clamp((jump.age - HOOK) / FLY, 0, 1);
   const eased = 1 - (1 - t) ** 3; // quick start, soft landing
-  who.up = mix(jump.from.up, jump.to.up, eased) + Math.sin(t * Math.PI) * 10;
-  who.x = mix(jump.from.x, jump.to.x, eased) + Math.sin(t * Math.PI) * 16 * jump.to.side;
+  who.up = mix(jump.from.up, jump.to.up, eased) + Math.sin(t * Math.PI) * (team ? 44 : 10);
+  who.x = mix(jump.from.x, jump.to.x, eased) + Math.sin(t * Math.PI) * (team ? 3 : 16) * jump.to.side;
   if (look.thuds) { // flies past the branch, then drops on it faster and faster
     const rise = 1 - (1 - Math.min(1, t / CUT)) ** 3, drop = clamp((t - CUT) / (1 - CUT), 0, 1) ** 2;
     who.up = mix(jump.from.up, jump.to.up + OVERSHOOT, rise) - OVERSHOOT * drop;
@@ -582,20 +659,26 @@ function touchDown(who, look) {
   const spot = who.jump.to;
   Object.assign(who, { up: spot.up, x: spot.x, side: spot.side, jump: null });
   spot.marks = look.marks;
+  if (team) who.home = spot;
   trail.push(spot);
-  if (!calm.matches) who.landing = { age: 0, x: spot.x, up: spot.up };
+  if (!calm.matches) who.landing = { age: 0, x: spot.x, up: spot.up, side: spot.side };
   return spot;
 }
 
 const TEETER = 0.5, DROP = 1.3; // seconds of wobbling, then of falling
 const LONGEST_DROP = 1400;      // art pixels
-// Moves the climber down their fall, until they hit the ground.
-function tumble(seconds) {
-  const { fall } = climber;
+// Moves someone down their fall, until they hit the ground.
+function tumble(who, seconds) {
+  const { fall } = who;
   if (!fall || fall.t === 1) return;
   fall.age += seconds;
   const t = fall.t = clamp((fall.age - TEETER) / DROP, 0, 1);
   if (!t) return;
+  if (team) { // the ground is far below the screen
+    who.up = fall.from.up - START * t * t;
+    if (t === 1) fall.onGround?.();
+    return;
+  }
   // From very high up, the middle of the fall is skipped. They are too fast by then to notice.
   const drop = Math.min(fall.from.up, LONGEST_DROP);
   climber.up = (t < 0.5 ? fall.from.up : drop) - drop * t * t + Math.sin(t * Math.PI) * 24;
@@ -621,10 +704,16 @@ function frame(time) {
   const top = floorTop?.() ?? null;
   if (top !== null) foot = Math.max(30, Math.round(top * H / canvas.clientHeight));
 
-  if (fly(climber, seconds, skin)) land();
-  for (const ghost of ghosts) if (fly(ghost, seconds, ghost.look)) touchDown(ghost, ghost.look);
-  climber.slip = Math.max(0, climber.slip - seconds);
-  tumble(seconds);
+  if (fly(climber, seconds, skin)) land(climber);
+  for (const ghost of ghosts) {
+    if (!fly(ghost, seconds, ghost.look)) continue;
+    if (team) land(ghost);
+    else touchDown(ghost, ghost.look);
+  }
+  for (const who of team ?? [climber]) {
+    who.slip = Math.max(0, who.slip - seconds);
+    tumble(who, seconds);
+  }
 
   // A colored trail streams behind the climber on the way up.
   if (climber.jump?.hook === 1 && !calm.matches) {
@@ -661,12 +750,13 @@ function frame(time) {
   for (const ring of rings) ring.age += seconds;
   rings = rings.filter((ring) => ring.age < 0.8);
 
-  camera = calm.matches ? climber.up : mix(camera, climber.up, 1 - Math.exp(-seconds * 6));
-  if (climber.fall?.t > 0) camera = clamp(camera, climber.up - 12, climber.up + 12); // keep up with a fall
+  const aim = team ? cliffCamera() : climber.up;
+  camera = calm.matches ? aim : mix(camera, aim, 1 - Math.exp(-seconds * 6));
+  if (climber.fall?.t > 0 && !team) camera = clamp(camera, climber.up - 12, climber.up + 12); // keep up with a fall
   // A big or heavy landing shakes the screen for a moment.
-  const jolt = show ? Math.max(0, 0.4 - show.age) * (show.level * 4 + (skin.thuds ? 14 : 0)) : 0;
+  const shake = show && !team ? Math.max(0, 0.4 - show.age) * (show.level * 4 + (skin.thuds ? 14 : 0)) : 0;
   const steady = camera;
-  camera += Math.sin(time / 14) * jolt;
+  camera += Math.sin(time / 14) * shake;
   draw(calm.matches ? 0 : time);
   camera = steady;
   if (before) {
@@ -678,13 +768,29 @@ function frame(time) {
   requestAnimationFrame(frame);
 }
 
-function land() {
-  const spot = touchDown(climber, skin);
+const lookOf = (who) => (who === climber ? skin : who.look);
+
+// Climbathon: where the camera should be to show everyone who is still on the cliff. A phone's
+// keyboard leaves little room: first the lowest names go, then what the highest said. If that is
+// not enough, it stays with whoever has to answer.
+function cliffCamera() {
+  const upOf = (who) => Math.max(who.up, who.jump?.to.up ?? 0);
+  const ups = team.filter((who) => !who.fall).map(upOf);
+  if (!ups.length) return camera;
+  const fit = (low, high) => Math.max(low - 28, high + 60 - footLine()); // 28: ledge and name. 60: head and bubble
+  const low = Math.min(...ups), high = Math.max(...ups), best = fit(low, high);
+  if (best <= low) return best;
+  if (high + 34 - footLine() <= low) return low;
+  return team[turn].fall ? best : fit(upOf(team[turn]), upOf(team[turn]));
+}
+
+function land(who) {
+  const spot = touchDown(who, lookOf(who));
   spot.onLand?.();
   if (calm.matches) return;
   // Bigger climbs land harder: more confetti and rings, a light show, then fireworks.
   const power = spot.level;
-  camera -= 2 + power * 1.5;
+  if (!team) camera -= 2 + power * 1.5;
   show = { age: 0, level: power, color: spot.color, x: spot.x, up: spot.up };
   for (let i = 0; i < power; i++) {
     rings.push({ x: spot.x, up: spot.up + 8, age: -i * 0.12, color: power >= 3 ? RAINBOW[(i * 2) % 7] : spot.color });
@@ -715,8 +821,9 @@ export function wearSkin(id) {
 
 // A small still picture of a skin, for the Customize screen.
 export function skinPicture(look) {
-  const picture = makeCanvas(60, 52);
-  drawClimber(picture.getContext('2d'), look, 31, 50, 0, false, 0);
+  const room = look.room ?? 1;
+  const picture = makeCanvas(60 * room, Math.round(52 * room));
+  drawClimber(picture.getContext('2d'), look, Math.round(30 * room) + 1, picture.height - 2, 0, false, 0);
   return picture;
 }
 
@@ -729,43 +836,62 @@ function keepPicture() {
 
 // Changes the map. An id we don't know gives the tree.
 export function travelTo(id) {
-  const next = MAPS.find((map) => map.id === id) ?? TREE;
-  if (next !== world) {
+  chosen = MAPS.find((map) => map.id === id) ?? TREE;
+  if (!team && chosen !== world) { // a Climbathon stays on its cliff, and resetScene goes to the map
     keepPicture();
-    world = next;
+    world = chosen;
     chunks = new Map();
     paintBackdrops();
     for (const spot of [...trail, climber.jump?.to, ...ghosts.map((ghost) => ghost.jump?.to)]) {
       if (spot?.perch) spot.perch = paintPerch(spot.side, spot.color, spot.up);
     }
   }
-  return world.id;
+  return chosen.id;
 }
+
+// The map on the screen, which isn't the chosen one during a Climbathon.
+export const shownMap = () => world.id;
 
 // What the part of the map is called where `zone` (a place in rules.ZONES) begins.
 export const zoneName = (zone) => world.zones[zone];
 
-// A small still picture of a map, for the Customize screen.
+// A small still picture of a map, for the Customize screen. Painting one is slow, so each is kept.
+const mapPictures = new Map();
 export function mapPicture(map) {
+  if (mapPictures.has(map)) return mapPictures.get(map);
   const picture = makeCanvas(96, 64), pen = picture.getContext('2d');
   pen.fillStyle = map.sky[2];
   pen.fillRect(0, 0, 96, 64);
-  pen.drawImage(map.paintChunk(0, CHUNK, W, false), Math.round(48 - W / 2), -70);
+  const wide = map.pictureWide ?? W;
+  pen.drawImage(map.paintChunk(map.pictureFrom ?? 0, CHUNK, wide, false), Math.round(48 - wide / 2), -70);
+  mapPictures.set(map, picture);
   return picture;
+}
+
+function enterWorld(map, shape) {
+  if (map !== world || shape !== endless) chunks = new Map(); // the trees have different shapes
+  endless = shape;
+  if (map === world) return;
+  world = map;
+  paintBackdrops();
+}
+function clearSky() {
+  leaves = [];
+  rings = [];
+  fireworks = [];
+  show = null;
 }
 
 // Puts the climber back on the ground. In a party the rivals stand there too: each is
 // { skin, colors, tag }, see `ghosts`.
 export function resetScene({ isEndless = false, rivals = [] } = {}) {
-  if (isEndless !== endless) chunks = new Map(); // the two trees have different shapes
-  endless = isEndless;
   keepPicture();
+  team = null;
+  resize();
+  enterWorld(chosen, isEndless);
   climber = { up: 0, x: Math.round(W / 2) - 4, side: -1, slip: 0 };
   trail = [{ up: 0, x: climber.x }];
-  leaves = [];
-  rings = [];
-  fireworks = [];
-  show = null;
+  clearSky();
   camera = 0;
   ghosts = rivals.map(({ skin: id, colors, tag }, i) => {
     const offset = rivals.length > 1 ? Math.round((i / (rivals.length - 1) * 2 - 1) * reach()) : 0;
@@ -799,10 +925,10 @@ export function setRival(i, totalMetres) {
 
 // Sends the climber up to a new total height. onLand runs when the feet touch down.
 export function climbTo(totalMetres, level, onLand) {
-  if (climber.jump) land(); // finish the last jump at once if the player is very quick
+  if (climber.jump) land(climber); // finish the last jump at once if the player is very quick
   // With rivals on the right-hand side, stay on the left so they never overlap.
   leapTo(climber, toUp(totalMetres), ghosts.length ? -1 : -climber.side, LEVELS[level].color, { onLand, level });
-  if (calm.matches) land();
+  if (calm.matches) land(climber);
 }
 
 // A miss: the climber wobbles but stays where they are.
@@ -810,10 +936,71 @@ export function slip() { climber.slip = 0.5; }
 
 // The last slip: the climber wobbles, then falls all the way down. onGround runs when they hit it.
 export function fall(onGround) {
-  if (climber.jump) land();
+  if (climber.jump) land(climber);
   slip();
   climber.fall = { age: 0, t: 0, from: { up: climber.up, x: climber.x }, onGround };
-  if (calm.matches) tumble(TEETER + DROP); // straight to the ground
+  if (calm.matches) tumble(climber, TEETER + DROP); // straight to the ground
+}
+
+// ---------- Climbathon ----------
+
+const ledgeWide = () => Math.min(Math.round(laneWide()) - 10, 64); // with a gap to the next one
+function ledgeFor({ lane, colors }, steps) {
+  const up = START + steps * stepTall();
+  return { up, lane, side: lane < team.length / 2 ? -1 : 1, x: laneX(lane), color: colors[0], level: 0, perch: paintLedge(ledgeWide(), colors[0], up) };
+}
+
+// Lines everyone up on the cliff. Each player is { skin, colors, tag, bubble, isYou, steps, lives },
+// where `steps` is how many ledges they have climbed. `tag` and `bubble` are their name and their
+// answer on the page. Without lives they are not on the cliff any more.
+export function startCliff(players) {
+  keepPicture();
+  clearSky();
+  turn = 0;
+  trail = [];
+  team = players.map(({ skin: id, isYou, ...player }, lane) => ({ ...player, lane, slip: 0, look: isYou ? null : rivalLook(id, player.colors) }));
+  resize();
+  enterWorld(MOUNTAIN, 'wide');
+  for (const who of team) {
+    who.home = ledgeFor(who, who.steps);
+    Object.assign(who, { up: who.home.up, x: who.home.x, side: who.home.side });
+    if (!who.lives) who.fall = { age: 9, t: 1, from: { up: who.up, x: who.x } };
+    trail.push(who.home);
+  }
+  climber = team.find((who) => !who.look);
+  ghosts = team.filter((who) => who.look);
+  camera = cliffCamera();
+}
+
+// Sends a player to another ledge. onLand runs when they get there.
+export function hop(lane, steps, level, onLand) {
+  const who = team[lane];
+  if (who.jump) land(who);
+  const to = { ...ledgeFor(who, steps), level, onLand };
+  who.jump = { from: { up: who.up, x: who.x }, to, age: 0, hook: 0, t: 0, flip: to.side > 0 };
+  if (calm.matches) land(who);
+}
+
+// Whose turn it is, so the camera stays with them when there is no room for everyone.
+export function setTurn(lane) { turn = lane; }
+
+// Someone falls off the cliff. onGround runs when they hit the ground, far below.
+export function dropOff(lane, onGround) {
+  const who = team[lane];
+  if (who.jump) land(who);
+  who.lives = 0;
+  who.slip = 0.5;
+  who.fall = { age: 0, t: 0, from: { up: who.up, x: who.x }, onGround };
+  if (calm.matches) tumble(who, TEETER + DROP);
+}
+
+// A miss: they wobble, and have `lives` left. Without any they fall.
+export function loseLife(lane, lives, onGround) {
+  const who = team[lane];
+  if (who.jump) land(who);
+  who.lives = lives;
+  who.slip = 0.6;
+  if (!lives) dropOff(lane, onGround);
 }
 
 resize();

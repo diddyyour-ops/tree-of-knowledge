@@ -100,6 +100,7 @@ export function loadPrompts(raw, extras = {}) {
   const prompts = raw.map((prompt) => ({
     id: prompt.id,
     text: prompt.text,
+    category: prompt.category, // keeps look-alikes apart in endlessOrder
     nouns: prompt.nouns?.split(' ') ?? [],
     kinds: prompt.kinds ?? false, // true: "cherry pie" may count as just "pie"
     extras: new Map(), // filled by addExtras
@@ -121,7 +122,9 @@ export function loadPrompts(raw, extras = {}) {
 // Adds the rare answers. They are a big download, so the game fetches them after the rest.
 export function addExtras(prompts, extras) {
   for (const prompt of prompts) {
-    prompt.extras = new Map((extras[prompt.id]?.split(',') ?? []).map((word) => [keyOf(word), word]));
+    let words; // sorted out when the prompt first comes up: all of them at once would freeze a phone
+    Object.defineProperty(prompt, 'extras', { configurable: true,
+      get: () => words ??= new Map((extras[prompt.id]?.split(',') ?? []).map((word) => [keyOf(word), word])) });
   }
 }
 
@@ -367,6 +370,69 @@ export function scoreAll(answers, prompts, known) {
   return { results, lit, height };
 }
 
+// ---------- no impossible prompts ----------
+
+// Makes sure prompt number `at` can be won: each of `lits` (the letters a player has already lit) must
+// leave `need` answers or more with a new letter in them. If not, another prompt takes its place: one
+// that isn't in `prompts` yet, or else a later one, which then swaps places with it. Without any chance
+// in it, so that everyone in a party gets the same one.
+export function dealPossible(prompts, at, lits, bank, need = 1) {
+  // Counted like answerName does: "crab apple" and "crabapple" are one.
+  const isPossible = (prompt) => lits.every((lit) =>
+    new Set(prompt.answers.filter((a) => freshLetters(a.spellings[0], lit)).map((a) => keyOf(a.name))).size >= need);
+  const dealt = prompts[at];
+  if (isPossible(dealt)) return prompts;
+  const from = bank.indexOf(dealt), others = [...bank.slice(from + 1), ...bank.slice(0, from)];
+  const next = others.find((p) => !prompts.includes(p) && isPossible(p)) ?? prompts.slice(at + 1).find(isPossible)
+    ?? others.find(isPossible) ?? dealt;
+  return prompts.map((p, i) => (i === at ? next : i > at && p === next ? dealt : p));
+}
+
+// The same for a party, up to the prompt of `round`. `turns` are all answers so far, as in playPotato.
+export function dealParty(players, turns, prompts, round, { prompts: bank, known }, need) {
+  const lit = new Map(players.map(({ seat }) => [seat, '']));
+  for (let at = 0; at <= round && at < prompts.length; at++) {
+    prompts = dealPossible(prompts, at, [...lit.values()], bank, need);
+    for (const { round: when, seat, answer, hit } of turns) {
+      if (when === at && hit !== false) lit.set(seat, scoreTurn(answer, prompts[at], known, lit.get(seat)).lit);
+    }
+  }
+  return prompts;
+}
+
+// ---------- Climbathon ----------
+// The party game where one player answers at a time. The database decides whose turn it is
+// (potato_pass in supabase/parties.sql).
+export const POTATO_ROUNDS = 12;
+export const LIVES = 3;
+// One second less every round, but never under 7 (potato_seconds in parties.sql does the same).
+export const potatoSeconds = (round) => Math.max(7, 12 - round);
+
+// Which answer is this? "puma" and "cougar" are one, and so are "crab apple" and "crabapple", so nobody
+// can say both in a round.
+export function answerName(text, prompt, known) {
+  const found = findAnswer(text, prompt, known);
+  return found && keyOf(found.answer.name);
+}
+
+// Works out where everyone stands from the turns so far, each { round, seat, answer, hit }. Every
+// player gets their letters `lit`, the `steps` they climbed, their `lives`, and their `last` turn.
+// `fell` is the round in which they lost their last life. `height` is only for `standings`: whoever
+// is still on the cliff comes first, then whoever fell last, and then those who left.
+export function playPotato(players, turns, prompts, known) {
+  const game = players.map((player) => ({ ...player, lit: '', steps: 0, lives: LIVES, last: null, fell: null, height: 0 }));
+  turns.forEach(({ round, seat, answer, hit }, i) => {
+    const player = game.find((other) => other.seat === seat);
+    player.last = { ...scoreTurn(answer, prompts[round], known, player.lit), hit };
+    if (hit) {
+      player.lit = player.last.lit;
+      player.steps++;
+    } else if (--player.lives === 0) Object.assign(player, { fell: round, height: i });
+  });
+  for (const player of game) if (player.lives) player.height = player.left ? -1 : 1000 + player.steps;
+  return game;
+}
+
 // The answer that would have climbed highest with these letters already lit.
 export function bestAnswer(prompt, lit) {
   const value = (spelling) => metresFor(freshLetters(spelling, lit));
@@ -375,7 +441,7 @@ export function bestAnswer(prompt, lit) {
 }
 
 // A SEEDED random generator: the same seed text always gives the same "random" numbers.
-// That is how everybody gets the same daily prompts without any server.
+// That is how everybody is dealt the same daily prompts without any server (dealPossible may swap one).
 export function seededRandom(seedText) {
   let state = 2166136261;
   for (const char of seedText) state = Math.imul(state ^ char.charCodeAt(0), 16777619);
@@ -417,6 +483,13 @@ export function localDate(date = new Date()) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
+// How long until the next daily climb, e.g. "5 h 12 min".
+export function untilMidnight(now = new Date()) {
+  const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  const minutes = Math.ceil((midnight - now) / 60000), hours = Math.floor(minutes / 60);
+  return [hours && `${hours} h`, minutes % 60 && `${minutes % 60} min`].filter(Boolean).join(' ');
+}
+
 // Puts players in order of height, and gives each a `rank`. Players level with each other share one.
 export const standings = (players) => players.map((player) =>
   ({ ...player, rank: 1 + players.filter((other) => other.height > player.height).length })).sort((a, b) => a.rank - b.rank);
@@ -428,11 +501,26 @@ export function parsePartyCode(text) {
   return /^[BCDFGHJKLMNPQRSTVWXZ]{4}$/.test(code) ? code : null;
 }
 
-// The prompts for a new endless climb: ones you haven't seen lately come first, in a random
-// order, and recent ones go to the back. So two games in a row never open the same way.
-export function endlessOrder(prompts, recentIds, random) {
-  const isRecent = (p) => recentIds.includes(p.id);
-  return [...shuffle(prompts.filter((p) => !isRecent(p)), random), ...shuffle(prompts.filter(isRecent), random)];
+// The prompts for a new endless climb. `seenIds` is every prompt you ever had, the latest one last.
+// Prompts you never had come first, then the ones you had longest ago. Each is drawn at random from
+// the 50 that waited longest, so they don't come back in the order you know. And two prompts about
+// the same thing (African capitals, Asian capitals) have at least three others between them, and so do
+// two that came close together last time. That also counts the last three you had before this climb.
+export function endlessOrder(prompts, seenIds, random) {
+  const lastSeen = new Map(seenIds.map((id, i) => [id, i + 1]));
+  const since = (p) => lastSeen.get(p.id) ?? 0;
+  const waiting = shuffle(prompts, random).sort((a, b) => since(a) - since(b)), order = [];
+  const before = seenIds.slice(-3).map((id) => prompts.find((p) => p.id === id)).filter(Boolean);
+  while (waiting.length) {
+    const just = [...before, ...order].slice(-3);
+    const isFar = (p) => just.every((q) => p.category !== q.category && (!since(p) || Math.abs(since(p) - since(q)) > 3));
+    const fresh = waiting.filter((p) => !since(p)), oldest = waiting.slice(0, 50);
+    const pool = [fresh.filter(isFar), oldest.filter(isFar), oldest].find((list) => list.length);
+    const next = pool[Math.floor(random() * pool.length)];
+    order.push(next);
+    waiting.splice(waiting.indexOf(next), 1);
+  }
+  return order;
 }
 
 // PRACTICE CLIMBERS: made-up names that fill the empty spots on a leaderboard while few
@@ -461,11 +549,11 @@ export function fillBoard({ top, me }, day) {
   return { top: rows, me: me && rows.find((row) => !row.bot && row.name === me.name) };
 }
 
-// Leaderboard names: 3 to 16 letters, numbers or underscores, so nobody can copy a name
-// with look-alike symbols. Returns the tidied name, or null. The database checks it too.
+// Usernames: 1 to 15 letters, numbers, underscores, periods or question marks, so nobody can copy a
+// name with look-alike symbols. Returns the tidied name, or null. The database checks it too.
 export function parseName(text) {
   const name = text.trim();
-  return /^[A-Za-z0-9_]{3,16}$/.test(name) ? name : null;
+  return /^[A-Za-z0-9_.?]{1,15}$/.test(name) ? name : null;
 }
 
 // Named parts of the tree. `from` is the height in metres where each one begins.
@@ -502,14 +590,16 @@ export function streakStatus(streak, today) {
   const now = dayNumber(today), gap = now - dayNumber(streak.date);
   if (gap === 1) return 'yes';
   const lastForgiven = streak.forgiven ? dayNumber(streak.forgiven) : -Infinity;
-  return gap === 2 && now - lastForgiven >= 7 ? 'forgiven' : null;
+  return gap === 2 && Math.abs(now - lastForgiven) >= 7 ? 'forgiven' : null;
 }
 
 // Daily climbs finished without a break (`count`), and all of them together (`total`).
 // `forgiven` is the last day a climb made up for a missed one.
 // shortcut: `forgiven` is not saved online, so a profile code may forgive one extra day.
 export function nextStreak(previous, today) {
-  if (previous?.date >= today) return previous; // later than today: you flew west after your climb
+  const ahead = previous ? dayNumber(previous.date) - dayNumber(today) : -1;
+  // A day ahead: you flew west after your climb. Any further and the clock was wrong back then.
+  if (ahead === 0 || ahead === 1) return previous;
   const status = streakStatus(previous, today);
   return {
     count: status ? previous.count + 1 : 1,
@@ -535,6 +625,14 @@ const SQUARES = ['🟫', '🟩', '🟦', '🟪', '🌸', '🌟'];
 export function shareText(title, results, height) {
   const squares = results.map((r) => (r.answer ? SQUARES[r.level] : '⬛')).join('');
   return `${title}\n${height.toLocaleString('en-US')} m, ${lettersLit(results)}\n${squares}`;
+}
+
+// "Only Q and Z stayed dark.", or nothing if the climb wasn't that close to all 26.
+export function gotAway(lit) {
+  const dark = [...ALPHABET].filter((letter) => !lit.includes(letter)).map((letter) => letter.toUpperCase());
+  if (!dark.length || dark.length > 3) return '';
+  const last = dark.pop();
+  return `Only ${dark.length ? `${dark.join(', ')} and ` : ''}${last} stayed dark.`;
 }
 
 // "21 of 26 letters", or how many times the whole alphabet was finished.

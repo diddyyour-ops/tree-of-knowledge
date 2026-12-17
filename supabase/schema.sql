@@ -8,26 +8,10 @@ create table public.answer_counts (
   primary key (prompt_id, answer)
 );
 
--- Row level security (RLS): nobody can touch a row unless a policy allows it.
--- Visitors may read counts. They have no permission to write to the table.
+-- Row level security (RLS): nobody can touch a row unless a policy allows it. Visitors can't touch
+-- this table at all. Only the functions here and in parties.sql read it.
 alter table public.answer_counts enable row level security;
 revoke all on public.answer_counts from anon, authenticated;
-grant select on public.answer_counts to anon, authenticated;
-create policy "anyone can read counts" on public.answer_counts
-  for select to anon, authenticated using (true);
-
--- Only the first version of the game calls this. Once the new version is live, delete it here
--- and run:  drop function public.record_answer(text, text);
--- The only way to write: add 1 to an answer that already exists. "security definer"
--- lets the function do this one job even though visitors can't. The addition is
--- atomic, so two people answering at the same moment are both counted.
-create function public.record_answer(p_prompt text, p_answer text)
-returns void language sql security definer set search_path = '' as $$
-  update public.answer_counts set n = n + 1
-  where prompt_id = p_prompt and answer = p_answer;
-$$;
-revoke all on function public.record_answer(text, text) from public;
-grant execute on function public.record_answer(text, text) to anon, authenticated;
 
 -- ---------- Learning from wrong answers ----------
 -- Every miss is counted here. Once the same miss reaches 5 it is due for research

@@ -15,7 +15,7 @@ export async function getJson(address, options = {}, seconds = 8) {
   const timer = setTimeout(() => giveUp.abort(), seconds * 1000);
   try {
     const response = await fetch(address, { ...options, signal: giveUp.signal });
-    if (!response.ok) throw new Error(`${address}: ${response.status}`);
+    if (!response.ok) throw Object.assign(new Error(`${address}: ${response.status}`), { status: response.status });
     return response.status === 204 ? null : await response.json(); // 204 means "done, nothing to say"
   } finally {
     clearTimeout(timer);
@@ -58,14 +58,18 @@ export function newTicket() {
 
 // ---------- multiplayer (the other half of this is in supabase/parties.sql) ----------
 // Each returns an object from the database, or throws if the internet is down.
-export const partyCreate = (promptIds, ticket, name, skin) =>
-  callFunction('party_create', { p_prompts: promptIds, p_ticket: ticket, p_name: name, p_skin: skin });
+// `game` is 'climb' or 'potato'.
+export const partyCreate = (game, promptIds, ticket, name, skin) =>
+  callFunction('party_create', { p_prompts: promptIds, p_ticket: ticket, p_name: name, p_skin: skin, p_game: game });
 export const partyJoin = (code, ticket, name, skin) =>
   callFunction('party_join', { p_code: code, p_ticket: ticket, p_name: name, p_skin: skin });
-export const partyState = ({ code, ticket }) => callFunction('party_state', { p_code: code, p_ticket: ticket });
+export const partyState = ({ code, ticket }, typing = null) =>
+  callFunction('party_state', { p_code: code, p_ticket: ticket, p_typing: typing });
 export const partyStart = ({ code, ticket }) => callFunction('party_start', { p_code: code, p_ticket: ticket });
 export const partyAnswer = ({ code, ticket }, round, answer) =>
   callFunction('party_answer', { p_code: code, p_ticket: ticket, p_round: round, p_answer: answer });
+export const potatoAnswer = ({ code, ticket }, round, answer, hit) =>
+  callFunction('potato_answer', { p_code: code, p_ticket: ticket, p_round: round, p_answer: answer, p_hit: hit });
 export const partyLeave = ({ code, ticket }) => callFunction('party_leave', { p_code: code, p_ticket: ticket });
 
 // ---------- leaderboards (the other half is in supabase/leaderboard.sql) ----------

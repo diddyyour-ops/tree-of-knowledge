@@ -85,16 +85,94 @@ begin
   perform public.party_leave(code, t[6]);
   assert public.party_join(code, t[1], 'Ann', 'scarf')->>'error' = 'missing', 'an empty party stays open';
 
+  -- ---------- climbathon ----------
+  begin
+    perform public.party_create(ids, t[1], 'Ann', 'scarf', 'potato');
+    assert false, 'a potato game with too few prompts was made';
+  exception when raise_exception then null; -- refused, as it should be
+  end;
+  code := public.party_create(array(select distinct prompt_id from public.answer_counts limit 12), t[1], 'Ann', 'saint', 'potato')->>'code';
+  this_party := code;
+  for i in 2..3 loop perform public.party_join(code, t[i], 'Player_' || i, 'scarf'); end loop;
+  s := public.party_start(code, t[1]);
+  assert (s->>'up')::int = 0 and s->>'game' = 'potato' and json_array_length(s->'prompts') = 12, 'the first player does not get the potato';
+
+  update public.parties p set starts_at = now() where p.code = this_party;
+  perform public.potato_answer(code, t[2], 0::smallint, 'owl', true);
+  perform public.party_state(code, t[2], 'owl');
+  s := public.party_state(code, t[1], 'li');
+  assert s->>'typing' = 'li' and (s->>'up')::int = 0, 'someone played out of turn';
+  assert public.party_state(code, t[1], 'what the fuck')->>'typing' = '', 'rude typing is shown to the others';
+  s := public.potato_answer(code, t[1], 0::smallint, 'lion', true);
+  assert (s->>'up')::int = 1 and (s->>'round')::int = 0 and (s->>'startsIn')::numeric = 2.5 and s->>'typing' = '', 'the potato was not passed on';
+  -- 12 seconds and 2 extra, and then it goes off.
+  update public.parties p set starts_at = now() - interval '13 seconds' where p.code = this_party;
+  assert (public.party_state(code, t[3])->>'up')::int = 1, 'the potato went off early';
+  update public.parties p set starts_at = now() - interval '15 seconds' where p.code = this_party;
+  s := public.party_state(code, t[3]);
+  assert (s->>'up')::int = 2 and s->'turns'->1->>'hit' = 'false', 'the potato did not go off';
+  update public.parties p set starts_at = now() where p.code = this_party;
+  s := public.potato_answer(code, t[3], 0::smallint, 'nil', false); -- right, but no new letters
+  assert (s->>'round')::int = 1 and (s->>'up')::int = 1, 'the second round does not start with the second player';
+
+  -- Someone who leaves on their turn is out at once. Nobody waits for the full clock of someone who is away.
+  perform public.party_leave(code, t[2]);
+  assert public.party_state(code, t[2])->>'error' = 'missing', 'a late call brings back someone who left';
+  s := public.party_state(code, t[1]);
+  assert (s->>'up')::int = 2 and (s->'players'->1->>'left')::boolean, 'the party waits for someone who left';
+  update public.party_players p set seen_at = now() - interval '11 seconds' where p.ticket = t[3];
+  update public.parties p set starts_at = now() - interval '4 seconds' where p.code = this_party;
+  assert (public.party_state(code, t[1])->>'up')::int = 0, 'the party waits for someone who is away';
+  -- Player 3 misses for the third time, so Ann is the last one left.
+  update public.parties p set starts_at = now() where p.code = this_party;
+  s := public.potato_answer(code, t[1], 1::smallint, 'lynx', true);
+  assert (s->>'round')::int = 2 and (s->>'up')::int = 0, 'round 3 starts with the wrong player';
+  update public.parties p set starts_at = now() where p.code = this_party;
+  perform public.potato_answer(code, t[1], 2::smallint, 'zebu', true);
+  update public.parties p set starts_at = now() where p.code = this_party;
+  s := public.potato_answer(code, t[3], 2::smallint, '', true); -- an empty answer never counts
+  assert s->>'up' is null and (s->>'round')::int = 2, 'the game goes on with one player left';
+  assert json_array_length(s->'turns') = 7, 'turns are missing';
+  perform public.party_leave(code, t[1]); -- the winner closes the results first
+  assert not (public.party_state(code, t[3])->'players'->0->>'left')::boolean, 'the winner counts as someone who quit';
+
+  -- With two players, the game is over as soon as one of them quits.
+  code := public.party_create(array(select distinct prompt_id from public.answer_counts limit 12), t[1], 'Ann', 'saint', 'potato')->>'code';
+  perform public.party_join(code, t[2], 'Bob', 'scarf');
+  perform public.party_start(code, t[1]);
+  perform public.party_leave(code, t[2]);
+  s := public.party_state(code, t[1]);
+  assert s->>'up' is null and s->>'prompts' is not null, 'the last player has to play on alone';
+
   -- ---------- leaderboards ----------
   fox := public.leaderboard_join('zz_test_fox'); ticket := (fox->>'ticket')::uuid;
   owl := public.leaderboard_join('ZZ_Test_Fox');
   assert owl->>'error' = 'taken', 'the same name in capitals was allowed';
   assert public.leaderboard_join('F_u_c_k99')->>'error' = 'rude', 'a rude name was allowed';
   assert public.leaderboard_join('sh1t_lord')->>'error' = 'rude', 'a rude name with numbers was allowed';
+  assert not public.rude_name('Therapist') and not public.rude_name('physiotherapist') and not public.rude_name('pachinko'), 'a normal word counts as rude';
+  assert public.rude_name('The_Rapist') and public.rude_name('TheRapist') and public.rude_name('chink'), 'a rude word got through as a normal one';
   assert public.leaderboard_submit(gen_random_uuid(), null, 100)->>'error' = 'unknown', 'a made-up ticket can score';
 
   assert public.leaderboard_join('zz_test_fox', ticket)->>'ticket' = ticket::text, 'a player whose reply got lost loses the name';
   assert public.leaderboard_join('zz_test_fox', gen_random_uuid())->>'error' = 'taken', 'a name can be stolen';
+
+  -- Changing a name: not to one that is taken, and the old one is free again.
+  owl := public.leaderboard_join('zz.Test?Owl_1');
+  assert owl->>'ticket' is not null, 'periods and question marks are refused';
+  assert public.leaderboard_join('ZZ.test?owl_1', ticket)->>'error' = 'taken', 'a name was changed to one that is taken';
+  assert public.leaderboard_join('zz_test_fox2', ticket)->>'ticket' = ticket::text, 'a name can not be changed';
+  assert public.leaderboard_join('zz_test_fox', (owl->>'ticket')::uuid)->>'error' is null, 'an old name stays taken';
+  assert public.leaderboard_join('zz_test_owl', (owl->>'ticket')::uuid)->>'error' is null, 'a name changes only once';
+  assert public.leaderboard_join('zz_test_fox', ticket)->>'error' is null, 'you can not go back to your old name';
+  assert public.leaderboard_join('F.u?c_k', ticket)->>'error' = 'rude', 'a rude name with symbols was allowed';
+  foreach code in array array['', repeat('z', 16), 'zz test', 'zz-test'] loop
+    begin
+      perform public.leaderboard_join(code, ticket);
+      assert false, 'this name was allowed: ' || code;
+    exception when check_violation then null; -- refused, as it should be
+    end;
+  end loop;
 
   -- Progress saved online only goes up, and needs the right ticket.
   perform public.player_sync(ticket, 14, 3, '2026-12-14');
@@ -137,6 +215,18 @@ begin
     assert false, 'an impossibly high daily climb counted';
   exception when raise_exception then null; -- refused, as it should be
   end;
+
+  -- The board: the highest first, ties to whoever got there first, and your own place below the top 10.
+  insert into public.players (ticket, name) select md5('zz' || i)::uuid, 'zz_board_' || i from generate_series(1, 12) i;
+  insert into public.scores (player, day, height, created_at)
+    select md5('zz' || i)::uuid, '2020-01-01', case when i <= 2 then 900 else 1300 - i * 100 end, now() + i * interval '1 second' from generate_series(1, 12) i;
+  s := public.leaderboard_top('2020-01-01', md5('zz12')::uuid);
+  assert json_array_length(s->'top') = 10, 'the board does not stop at 10';
+  assert s->'top'->0->>'name' = 'zz_board_3' and s->'top'->1->>'name' = 'zz_board_1' and s->'top'->2->>'name' = 'zz_board_2'
+    and s->'top'->3->>'name' = 'zz_board_4', 'the board is in the wrong order';
+  assert (s->'me'->>'rank')::int = 12 and s->'me'->>'name' = 'zz_board_12', 'a place below the top 10 is wrong';
+  assert (public.leaderboard_top('2020-01-01', md5('zz2')::uuid)->'me'->>'rank')::int = 3, 'your place differs from the board';
+  assert public.leaderboard_top('2020-01-01')->>'me' is null, 'someone without a name has a place';
 
   -- ---------- wrong answers ----------
   delete from public.wrong_answers where prompt_id = ids[1];

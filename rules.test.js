@@ -140,6 +140,32 @@ test('a party is ranked by height, and level players share a place', () => {
   assert.deepEqual(order.map(({ name, rank }) => name + rank), ['b1', 'a2', 'c2', 'd4']);
 });
 
+test('climbathon: new letters climb a step, a third miss is the fall, and the last one standing wins', () => {
+  const p = get('fast-animals'), deal = [p, p, p, p];
+  const players = [{ seat: 0 }, { seat: 2 }, { seat: 3, left: true }];
+  const turn = (round, seat, answer, hit) => ({ round, seat, answer, hit });
+  const turns = [turn(0, 0, 'lion', true), turn(0, 2, '', false), turn(1, 2, 'fox', true), turn(1, 0, 'lion', false), turn(2, 0, '', false), turn(2, 2, '', false)];
+  const [you, other, quitter] = R.playPotato(players, turns, deal, known);
+  assert.deepEqual([you.steps, you.lives, you.lit], [1, 1, 'ilno']);
+  assert.deepEqual([other.steps, other.lives, other.lit], [1, 1, 'fox'], 'players share their letters');
+  assert.deepEqual(R.standings([quitter, you, other]).map(({ seat, rank }) => `${seat}:${rank}`), ['0:1', '2:1', '3:3']);
+  const [out] = R.playPotato(players, [...turns, turn(3, 0, '', false)], deal, known);
+  assert.deepEqual([out.lives, out.fell], [0, 3]);
+  assert.deepEqual(R.potatoSeconds(0), 12);
+  assert.deepEqual(R.potatoSeconds(11), 7);
+  // The same thing under another name counts as said.
+  assert.equal(R.answerName('puma', p, known), R.answerName('cougar', p, known));
+  assert.equal(R.answerName('', p, known), null);
+  for (const prompt of prompts) {
+    const names = new Map();
+    for (const text of prompt.answers.flatMap((a) => a.spellings)) {
+      const key = R.keyOf(text), name = R.answerName(text, prompt, known);
+      assert.equal(names.get(key) ?? name, name, `${prompt.id}: "${text}" can be said twice. Put its spellings in one answer, with | between them`);
+      names.set(key, name);
+    }
+  }
+});
+
 test('the best answer really is the best', () => {
   const p = get('fast-animals');
   const best = R.metresFor(R.freshLetters(R.bestAnswer(p, 'aeiou'), 'aeiou'));
@@ -188,17 +214,26 @@ test('party codes are tidied and junk is refused', () => {
   for (const junk of ['', 'KQX', 'KQXTT', 'KAXT', 'K1XT']) assert.equal(R.parsePartyCode(junk), null);
 });
 
-test('a new endless climb starts with prompts you have not seen lately', () => {
-  let recent = [], last = '';
-  for (let game = 0; game < 50; game++) {
-    const order = R.endlessOrder(prompts, recent, Math.random).map((p) => p.id);
+test('endless keeps prompts fresh from game to game, and look-alikes apart', () => {
+  const random = R.seededRandom('endless'), category = new Map(prompts.map((p) => [p.id, p.category]));
+  const all = []; // what one player gets in 60 games of 15 prompts
+  for (let game = 0; game < 60; game++) {
+    const order = R.endlessOrder(prompts, [...new Set(all.toReversed())].reverse(), random).map((p) => p.id);
     assert.equal(new Set(order).size, prompts.length); // every prompt once
-    const opening = order.slice(0, 25);
-    assert.ok(!opening.some((id) => recent.includes(id)));
-    assert.notEqual(opening.join(), last);
-    last = opening.join();
-    recent = [...recent.filter((id) => !opening.includes(id)), ...opening].slice(-Math.floor(prompts.length / 2));
+    if (game) assert.notEqual(category.get(order[0]), category.get(all.at(-1)), 'a new climb opens on the topic you just had');
+    all.push(...order.slice(0, 15));
   }
+  const rounds = Math.floor(prompts.length / 15) * 15; // nothing comes twice before you had (nearly) everything
+  assert.equal(new Set(all.slice(0, rounds - 15)).size, rounds - 15);
+  let twins = 0;
+  const pairs = new Set();
+  all.forEach((id, i) => {
+    assert.ok(!all.slice(Math.max(0, i - 140), i).includes(id), `${id} came back too soon`);
+    if (i % 15 && all.slice(i - Math.min(3, i % 15), i).some((other) => category.get(other) === category.get(id))) twins++;
+    pairs.add(`${all[i - 1]} ${id}`);
+  });
+  assert.ok(twins < all.length * 0.01, `${twins} look-alikes close together`);
+  assert.ok(pairs.size > all.length * 0.98, 'the same prompts keep following each other');
 });
 
 test('practice climbers fill a board and make way for real players', () => {
@@ -223,7 +258,8 @@ test('practice climbers fill a board and make way for real players', () => {
 
 test('leaderboard names are tidied and odd ones are refused', () => {
   assert.equal(R.parseName('  Fox_99 '), 'Fox_99');
-  for (const bad of ['', 'ab', 'two words', 'a'.repeat(17), '<b>hi</b>', 'fóx']) assert.equal(R.parseName(bad), null);
+  for (const good of ['a', '?', 'Mr.Fox_9?', 'a'.repeat(15)]) assert.equal(R.parseName(good), good);
+  for (const bad of ['', ' ', 'two words', 'a'.repeat(16), '<b>hi</b>', 'fóx', 'a-b', 'a!']) assert.equal(R.parseName(bad), null);
 });
 
 test('researched answers join the bank as new answers or as spellings', () => {
@@ -290,6 +326,10 @@ test('zones, timer speed-up and streaks', () => {
   assert.equal(R.nextStreak({ count: 1, total: 4, date: '2026-12-14' }, '2026-12-14').total, 4);
   // Flying west can make it yesterday again. That must not break the streak.
   assert.equal(R.nextStreak({ count: 10, total: 10, date: '2026-12-15' }, '2026-12-14').count, 10);
+  // A clock that was a year ahead must not stop climbs from counting, or from being forgiven.
+  assert.deepEqual(R.nextStreak({ count: 5, total: 5, date: '2027-12-01' }, '2026-12-14'),
+    { count: 1, total: 6, date: '2026-12-14', forgiven: undefined });
+  assert.equal(R.streakStatus({ count: 2, date: '2026-12-12', forgiven: '2027-12-01' }, '2026-12-14'), 'forgiven');
 });
 
 test('the next reward is the nearest locked one, and two can come together', () => {
@@ -325,7 +365,7 @@ test('rare answers count once they have been added', () => {
 });
 
 test('no file uses a regex that older iPhones cannot read', () => {
-  for (const file of ['main', 'rules', 'art', 'mountain', 'city', 'skins', 'pixels', 'sound', 'database']) {
+  for (const file of ['main', 'rules', 'art', 'mountain', 'city', 'titan', 'galaxy', 'heaven', 'skins', 'pixels', 'sound', 'database']) {
     const code = readFileSync(new URL(`./${file}.js`, import.meta.url), 'utf8').replace(/\/\/.*/g, '');
     assert.doesNotMatch(code, /\(\?<[=!]/, file);
   }
@@ -335,6 +375,12 @@ test('shared results never contain the answers', () => {
   const results = [{ answer: 'okapi', level: 5, lit: 'aikop' }, { answer: null, lit: 'aikop' }];
   assert.equal(R.shareText('T', results, 1250), 'T\n1,250 m, 5 of 26 letters\n🌟⬛');
   assert.equal(R.lettersLit([{ full: true, lit: '' }]), '1 keyboard reset');
+  assert.equal(R.gotAway('abcdefghijklmnoprstuvwxy'), 'Only Q and Z stayed dark.');
+  assert.equal(R.gotAway('abcdefghijklmnopqrstuvwxy'), 'Only Z stayed dark.');
+  assert.equal(R.gotAway('abc') + R.gotAway(''), ''); // '' is a board that was just reset
+  assert.equal(R.untilMidnight(new Date(2026, 11, 16, 18, 48)), '5 h 12 min');
+  assert.equal(R.untilMidnight(new Date(2026, 11, 16, 23, 59, 50)), '1 min');
+  assert.equal(R.untilMidnight(new Date(2026, 11, 16)), '24 h');
   assert.equal(R.lettersLit([{ full: true, lit: '' }, { full: true, lit: '' }, { lit: 'abc' }]), '2 keyboard resets and 3 of 26 letters');
 });
 
@@ -368,4 +414,93 @@ test('small differences in writing, rare answers and describing words all count'
 
 test('every list in extras.json belongs to a prompt', () => {
   for (const id of Object.keys(extras)) assert.ok(prompts.some((p) => p.id === id), id);
+});
+
+test('no prompt is ever impossible, whatever letters are left', () => {
+  const bank = { prompts, known };
+  const ways = (prompt, lit) => prompt.answers.filter((a) => R.freshLetters(a.spellings[0], lit)).length;
+  const allBut = (letters) => [...R.ALPHABET].filter((c) => !letters.includes(c)).join('');
+  let swapped = 0;
+  for (const letter of R.ALPHABET) {
+    const lit = allBut(letter);
+    prompts.forEach((prompt, i) => {
+      const dealt = [prompt, prompts[(i + 1) % prompts.length]], fair = R.dealPossible(dealt, 0, [lit], prompts);
+      assert.ok(ways(fair[0], lit), `"${fair[0].text}" with only ${letter} left`);
+      assert.notEqual(fair[0], fair[1]);
+      if (ways(prompt, lit)) assert.equal(fair, dealt, 'a possible prompt was replaced');
+      else swapped++;
+      // Endless deals the whole bank, so there two prompts trade places and none gets lost.
+      if (i % 20 === 0) assert.equal(new Set(R.dealPossible(prompts, i, [lit], prompts)).size, prompts.length);
+    });
+  }
+  assert.ok(swapped > 50, 'nothing was tested');
+  // Five players with one hard letter each: one prompt for all, with enough answers to go round.
+  const hard = [...'qxzjv'].map(allBut);
+  for (let i = 0; i < prompts.length; i++) {
+    const [prompt] = R.dealPossible([prompts[i]], 0, hard, prompts, 5);
+    for (const lit of hard) assert.ok(ways(prompt, lit) >= 5, prompt.text);
+  }
+
+  // In a party the letters come from the answers so far. A miss lights nothing.
+  const players = [{ seat: 0 }, { seat: 1 }], deal = prompts.slice(0, 12), turns = [];
+  const lit = ['', ''];
+  for (let round = 0; round < 12; round++) {
+    const fair = R.dealParty(players, turns, deal, round, bank, 2);
+    for (const seat of [0, 1]) {
+      assert.ok(ways(fair[round], lit[seat]) >= 2);
+      const answer = R.bestAnswer(fair[round], lit[seat]), hit = round % 5 !== seat;
+      turns.push({ round, seat, answer, hit });
+      if (hit) lit[seat] = R.scoreTurn(answer, fair[round], known, lit[seat]).lit;
+    }
+    assert.deepEqual(R.dealParty(players, turns, deal, round, bank, 2).slice(0, round + 1).map((p) => p.id), fair.slice(0, round + 1).map((p) => p.id), 'an old round changed');
+  }
+});
+
+test('the newer prompts know famous and niche answers, and refuse wrong ones', () => {
+  const right = {
+    snakes: ['black mamba', 'taipan', 'Dice snake'], singers: ['Adele', 'Eric Clapton', 'Beyonce'], actors: ['Zendaya', 'Christopher Walken'],
+    'uk-cities': ['Leeds', 'Barmouth'], 'name-islands': ['Maui', 'Atafu'], waterfalls: ['Niagara', 'Gullfoss'], bridges: ['Golden Gate', 'the Brooklyn Bridge'],
+    aircraft: ['Spitfire', 'Boeing 747', 'Cessna 140'], 'car-models': ['Civic', 'Morris Minor'], minecraft: ['creeper', 'TNT'], anime: ['Naruto', 'Elfen Lied'],
+    marvel: ['Spider-Man', 'Black Knight'], cereals: ['Cheerios', 'Chocapic'], 'starts-with-q': ['quiz', 'quickie'], 'boy-names': ['Liam', 'Calvin'],
+    universities: ['Harvard', 'Warsaw University', 'University of Oxford'], 'soccer-players': ['Messi', 'Diego Forlan'], languages: ['Yagnobi'], fish: ['zebra acara'],
+    rivers: ['Nueces River'], toys: ['Kapla'], villains: ['Anarky'],
+  };
+  const wrong = {
+    snakes: ['lizard', 'eel'], singers: ['teapot'], 'uk-cities': ['paris', 'gibraltar'], 'african-capitals': ['lagos', 'paris'], 'american-capitals': ['toronto', 'rio de janeiro'],
+    'asian-cities': ['seoul'], 'sharks-whales': ['tuna', 'octopus'], amphibians: ['snake'], butterflies: ['bee'], 'starts-with-z': ['apple'], 'starts-with-j': ['giraffe'],
+    'girl-names': ['teapot'], jobs: ['cancer'], emotions: ['carrot'], 'body-parts': ['mushroom'], languages: ['php'], fish: ['dolphin'], 'odd-colors': ['red'],
+    cereals: ['pizza'], minecraft: ['iphone'],
+  };
+  for (const [id, guesses] of Object.entries(right)) for (const guess of guesses) assert.ok(find(guess, id), `${id}: ${guess}`);
+  for (const [id, guesses] of Object.entries(wrong)) for (const guess of guesses) assert.equal(find(guess, id), undefined, `${id}: ${guess}`);
+  for (const [id, rule] of [['starts-with-q', /^q/], ['starts-with-z', /^z/], ['starts-with-j', /^j/], ['ends-in-x', /x$/], ['double-z', /zz/]]) {
+    for (const word of get(id).extras.values()) assert.match(word, rule);
+  }
+});
+
+test('the game and the database follow the same rules', () => {
+  const sql = (file) => readFileSync(new URL(`./supabase/${file}.sql`, import.meta.url), 'utf8');
+  const parties = sql('parties'), code = readFileSync(new URL('./rules.js', import.meta.url), 'utf8');
+  // Every match of a pattern, as numbers. Finding none means the SQL was rewritten, so look again.
+  const numbers = (pattern) => {
+    const found = [...parties.matchAll(pattern)].map((match) => match.slice(1).map(Number));
+    assert.ok(found.length, `${pattern} is not in parties.sql any more`);
+    return found;
+  };
+  for (const [limit] of numbers(/starts_at \+ interval '(\d\d) seconds'/g)) assert.equal(limit, R.SECONDS + 2); // 2 for a slow connection
+  for (const [rounds] of numbers(/round < (\d+)/g)) assert.equal(rounds, R.ROUNDS);
+  assert.deepEqual(numbers(/when 'potato' then (\d+) else (\d+)/g), [[R.POTATO_ROUNDS, R.ROUNDS]]);
+  assert.deepEqual(numbers(/room\.round >= (\d+)/g), [[R.POTATO_ROUNDS - 1]]);
+  assert.deepEqual(numbers(/not t\.hit\) < (\d+)/g), [[R.LIVES]]);
+  const [[least, first]] = numbers(/greatest\((\d+), (\d+) - p_round\)/g);
+  for (let round = 0; round < R.POTATO_ROUNDS; round++) assert.equal(R.potatoSeconds(round), Math.max(least, first - round));
+
+  // Words that only look rude are let through, and lazy disguises are not.
+  const [, normal] = sql('leaderboard').match(/regexp_replace\(p_name, '(.*?)'/), [, rude] = sql('leaderboard').match(/'(fuck.*?)'/);
+  const isRude = (name) => new RegExp(rude).test(name.replace(new RegExp(normal, 'g'), '').toLowerCase().replace(/[_.?]/g, ''));
+  for (const name of ['Therapist', 'physiotherapist', 'pachinko']) assert.ok(!isRude(name), name);
+  for (const name of ['The_Rapist', 'TheRapist', 'chink']) assert.ok(isRude(name), name);
+
+  const [, nameRule] = code.match(/return \/(\^.*?\$)\/\.test\(name\)/);
+  for (const file of ['parties', 'leaderboard']) assert.ok(sql(file).includes(`check (name ~ '${nameRule}')`), `another name rule in ${file}.sql`);
 });

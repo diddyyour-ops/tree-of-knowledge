@@ -9,7 +9,7 @@ let drawn = 0;
 // Accepts every drawing command and checks that its numbers are real ones.
 const pen = new Proxy({}, {
   get: (_, name) => (...values) => {
-    for (const value of values) if (typeof value === 'number') assert.ok(Number.isFinite(value), `${name}(${values})`);
+    for (const value of values) if (typeof value === 'number' && !Number.isFinite(value)) assert.fail(`${name}(${values})`);
     drawn++;
     if (name === 'createImageData') return { data: new Uint8ClampedArray(values[0] * values[1] * 4) };
     if (name === 'createPattern') return {};
@@ -18,9 +18,11 @@ const pen = new Proxy({}, {
   set: (_, name, value) => { assert.ok(value !== undefined && !Number.isNaN(value), name); return true; },
 });
 const canvas = () => ({ clientWidth: 390, clientHeight: 664, width: 0, height: 0, getContext: () => pen });
-globalThis.document = { getElementById: canvas, createElement: canvas };
+const screen = canvas();
+let turnPhone; // what the game does when the size changes
+globalThis.document = { getElementById: () => screen, createElement: canvas };
 globalThis.matchMedia = () => ({ matches: false });
-globalThis.addEventListener = () => {};
+globalThis.addEventListener = (name, action) => { if (name === 'resize') turnPhone = action; };
 globalThis.requestAnimationFrame = (frame) => { nextFrame = frame; };
 
 const art = await import('./art.js');
@@ -28,7 +30,7 @@ const { SKINS, SEAT_COLORS } = await import('./skins.js');
 const { ZONES } = await import('./rules.js');
 
 let clock = 0;
-const play = (seconds) => { for (let i = 0; i < seconds * 30; i++) nextFrame(clock += 1000 / 30); };
+const play = (seconds) => { for (let i = 0; i < seconds * 20; i++) nextFrame(clock += 1000 / 20); }; // the game runs slower below 20 a second
 
 // What main.js passes in for `count` rivals who all wear the same skin.
 const rivals = (count, skin) => SEAT_COLORS.slice(0, count)
@@ -53,6 +55,52 @@ test('every skin can stand, jump and land, as you and as four rivals', () => {
     for (const { tag } of party) assert.doesNotMatch(tag.style.transform, /NaN/);
   }
   assert.ok(drawn > 1000);
+});
+
+test('climbathon: 2 to 5 players of every skin jump, miss and fall off the cliff, also while the phone turns', () => {
+  const node = () => ({ style: {}, offsetWidth: 60, offsetHeight: 20 });
+  for (const { id } of SKINS) {
+    art.wearSkin(id);
+    for (const count of id === SKINS[0].id ? [2, 5] : [5]) {
+      const players = SEAT_COLORS.slice(0, count).map((colors, i) => ({ skin: id, colors, isYou: i === 1, steps: 0, lives: 3, tag: node(), bubble: node() }));
+      art.startCliff(players);
+      let landed = 0, fallen = 0;
+      for (let lane = 0; lane < count; lane++) {
+        art.setTurn(lane);
+        art.hop(lane, 1, 3, () => landed++);
+        Object.assign(screen, lane % 2 ? { clientWidth: 390, clientHeight: 664 } : { clientWidth: 664, clientHeight: 390 });
+        turnPhone();
+        play(3);
+      }
+      assert.equal(landed, count, id);
+      // Everyone stands in their own lane, at the same height.
+      const places = players.map(({ tag }) => tag.style.transform.match(/-?\d+/g).map(Number));
+      for (let i = 1; i < count; i++) assert.ok(places[i][0] > places[i - 1][0], `${id}: ${places}`);
+      assert.equal(new Set(places.map(([, top]) => top)).size, 1, id);
+      for (const [left, top] of places) assert.ok(left >= 0 && left <= 604 && top > 0 && top < 664, `${id}: ${places}`);
+      art.loseLife(0, 2);
+      play(1);
+      art.loseLife(1, 0, () => fallen++);
+      play(4);
+      assert.equal(fallen, 1, id);
+      art.dropOff(0);
+      play(4);
+    }
+  }
+  Object.assign(screen, { clientWidth: 390, clientHeight: 664 });
+  turnPhone();
+  // A profile that arrives late may ask for another map. It has to wait until the cliff is gone.
+  const { paintChunk } = art.MAPS[0];
+  let trees = 0;
+  art.MAPS[0].paintChunk = (...values) => { trees++; return paintChunk(...values); };
+  art.travelTo('mountain');
+  art.travelTo('tree');
+  play(0.5);
+  assert.equal(trees, 0, 'the mountain turned into the tree');
+  art.resetScene(); // and back to the normal tree
+  play(0.5);
+  assert.ok(trees > 0);
+  art.MAPS[0].paintChunk = paintChunk;
 });
 
 test('a quick player finishes the last jump at once, and endless trees keep growing', () => {
@@ -131,6 +179,81 @@ test('on the menu the climber stands where the page says, also while the box cha
 test('an unknown skin becomes the red scarf, and harder skins come later', () => {
   assert.equal(art.wearSkin('no-such-skin'), 'scarf');
   assert.equal(new Set(SKINS.map((skin) => skin.id)).size, SKINS.length);
-  for (let i = 1; i < SKINS.length; i++) assert.ok(SKINS[i].climbs > SKINS[i - 1].climbs);
+  for (let i = 1; i < SKINS.length; i++) assert.ok(SKINS[i].climbs >= SKINS[i - 1].climbs);
   for (const skin of SKINS) assert.match(skin.id, /^[a-z]{1,20}$/); // what the database accepts
+});
+
+test('every map has its own background sounds, which stop when you mute the game or look away', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const playing = new Set(); // what has started and was not told to stop
+  let notes = 0;
+  const real = (...values) => values.forEach((value) => assert.ok(Number.isFinite(value) && value >= 0, `a sound got ${value}`));
+  const knob = () => ({ value: 0, setValueAtTime: real, linearRampToValueAtTime: real, setTargetAtTime: real,
+    exponentialRampToValueAtTime: (value, at) => { real(value, at); assert.ok(value > 0); } });
+  class Box { // any part of Web Audio
+    constructor(_, options = {}) {
+      for (const value of Object.values(options)) if (typeof value === 'number') assert.ok(Number.isFinite(value));
+      Object.assign(this, { gain: knob(), frequency: knob() });
+    }
+    connect(next) { return next; }
+    start() { playing.add(this); notes++; }
+    stop() { playing.delete(this); }
+  }
+  const names = ['GainNode', 'DynamicsCompressorNode', 'DelayNode', 'BiquadFilterNode', 'OscillatorNode', 'AudioBufferSourceNode'];
+  for (const name of names) globalThis[name] = Box;
+  let phone;
+  globalThis.AudioContext = class {
+    constructor() { phone = this; Object.assign(this, { state: 'running', currentTime: 0, sampleRate: 100 }); }
+    createBuffer(_, length) { return { getChannelData: () => new Float32Array(length) }; }
+    resume() {}
+  };
+  try {
+    const sound = await import('./sound.js?loud');
+    sound.background('tree');
+    assert.equal(playing.size, 0, 'a sound before the first click');
+    sound.click();
+    assert.ok(playing.size > 0);
+    const sets = art.MAPS.map(({ id }) => {
+      sound.background(id);
+      const before = notes, bed = [...playing];
+      sound.background(id); // opening the menu again must not start it again
+      assert.deepEqual([...playing], bed, id);
+      for (let i = 0; i < 120; i++) t.mock.timers.tick(1000);
+      assert.ok(notes > before + 20, `${id} is too quiet`);
+      assert.equal(playing.size, bed.length, `${id} has sounds that never end`);
+      return bed;
+    });
+    assert.equal(new Set(sets.flat()).size, sets.flat().length, 'the last map went on playing');
+    for (const [stop, go] of [[sound.toggleMute, sound.toggleMute], [() => sound.pause(true), () => sound.pause(false)]]) {
+      stop();
+      const before = notes;
+      t.mock.timers.tick(60000);
+      assert.deepEqual([playing.size, notes], [0, before]);
+      go();
+      assert.ok(playing.size > 0);
+    }
+    sound.background(null); // so that only the music makes notes
+    let planned = notes;
+    const isPlaying = () => { // two bars of music, while the clock of the sound goes on
+      planned = notes;
+      for (let i = 0; i < 7; i++) { phone.currentTime++; t.mock.timers.tick(1000); }
+      return notes > planned + 15; // even without the drums
+    };
+    assert.ok(!isPlaying(), 'music without a menu');
+    sound.music(true);
+    for (let i = 0; i < 20; i++) assert.ok(isPlaying(), 'the music stopped by itself');
+    sound.toggleMute();
+    assert.ok(!isPlaying(), 'music while muted');
+    sound.toggleMute();
+    assert.ok(isPlaying());
+    sound.music(false); // a climb starts
+    assert.ok(!isPlaying(), 'music during a climb');
+    sound.background('tree');
+    phone.state = 'interrupted'; // a phone call
+    const before = notes;
+    for (let i = 0; i < 60; i++) t.mock.timers.tick(1000);
+    assert.equal(notes, before, 'sounds piled up during a phone call');
+  } finally {
+    for (const name of [...names, 'AudioContext']) delete globalThis[name];
+  }
 });

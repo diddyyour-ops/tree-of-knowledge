@@ -103,3 +103,11 @@ export function clump(set, cx, cy, radius, palette, seed, squash = 1) {
 export function rect(put, x, up, width, tall, color) {
   for (let i = 0; i < width; i++) for (let o = 0; o < tall; o++) put(x + i, up + o, color);
 }
+
+// The bright strip under the climber's feet, which shows how big the climb was.
+export function strip(put, stand, color) {
+  for (let x = stand - 12; x <= stand + 12; x++) {
+    put(x, 0, x % 6 === 1 ? '#ffffff' : color);
+    if (hash(x, 9) < 0.6) put(x, -1, color);
+  }
+}

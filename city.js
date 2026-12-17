@@ -2,7 +2,7 @@
 // parts as the tree in art.js, which says what each part is for.
 // `up` is the height in art pixels, and `put(x, up, color)` sets one pixel of the slice.
 
-import { clamp, mix, hash, noise, glow, makeCanvas, drawSprite, pixelBuffer, shade, rect } from './pixels.js';
+import { clamp, mix, hash, noise, glow, makeCanvas, drawSprite, pixelBuffer, shade, rect, strip } from './pixels.js';
 
 const GLASS = ['#03131a', '#061e27', '#092c35', '#0e3d45', '#165257', '#236d6a', '#3a9085'];
 const STEEL = ['#0a2229', '#143640', '#22505a', '#37727a', '#5b9c9d', '#95d0c8'];
@@ -237,10 +237,7 @@ function paintPerch(side, color, stand, up, standRow) {
     frame(put, x, -20, 11, 13, CYAN);
     letter(put, x + 3, -16, Math.round(up), PALE);
   }
-  for (let x = stand - 12; x <= stand + 12; x++) {
-    put(x, 0, x % 6 === 1 ? '#ffffff' : color);
-    if (hash(x, 9) < 0.6) put(x, -1, color);
-  }
+  strip(put, stand, color);
   return finish();
 }
 
@@ -371,7 +368,7 @@ function drawLife(ctx, { W, H, camera, screenY }, time) {
 }
 
 export const CITY = {
-  id: 'city', name: 'Neon City', climbs: 20,
+  id: 'city', name: 'Neon City', climbs: 6,
   zones: ['the neon streets', 'the lower floors', 'the giant screens', 'the smog line', 'the flight lanes', 'the antenna decks', 'the signal tower'],
   sky: ['#12685f', '#0d5355', '#093f48', '#062d39', '#04202c', '#031620', '#020d15'],
   cloud: ['#0a3a42', '#0f5054', '#176a66', '#25877a', '#3fae95', '#7fdcbc'],

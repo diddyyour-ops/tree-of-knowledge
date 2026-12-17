@@ -8,7 +8,7 @@
   --edge: 4px;       /* thickness of every pixel border */
 }
 
-* { box-sizing: border-box; margin: 0; }
+* { box-sizing: border-box; margin: 0; font-variant-ligatures: none !important; } /* "fl" joined together looks like an A, and `font:` would join it again */
 [hidden]:not(#title, #hud) { display: none !important; }
 #title, #hud { transition: opacity 0.25s, visibility 0.25s; } /* these fade instead */
 #title[hidden], #hud[hidden] { visibility: hidden; opacity: 0; pointer-events: none; }
@@ -43,7 +43,7 @@ body {
   font-size: clamp(2.75rem, 9vmin, 5.5rem);
   font-weight: 600;
   line-height: 0.9;
-  text-shadow: 0 var(--edge) 0 #4a3aa3, 0 calc(var(--edge) * 2) 0 #17133a;
+  text-shadow: 0 var(--edge) 0 #4a3aa3, 0 calc(var(--edge) * 2) 0 #17133a, 2px 0 #17133a, -2px 0 #17133a, 0 -2px #17133a; /* the outline is for bright skies */
 }
 
 /* Height and progress */
@@ -59,6 +59,8 @@ body {
   text-shadow: 0 2px 0 #000, 2px 0 0 #000, -2px 0 0 #000, 0 -2px 0 #000;
 }
 #height { font-size: 2.75rem; line-height: 1; white-space: nowrap; }
+#goal { color: var(--mist); }
+#goal.beaten { color: #ffd75e; }
 #quit { position: fixed; top: 1.2rem; right: 8rem; } /* level with the sound button */
 #sound { position: fixed; top: 1.2rem; right: 1rem; z-index: 1; }
 
@@ -70,7 +72,7 @@ body {
   right: 0;
   text-align: center;
   font: 600 clamp(1.75rem, 6vmin, 3rem)/1 "Pixelify Sans", ui-monospace, monospace;
-  text-shadow: 0 var(--edge) 0 #17133a;
+  text-shadow: 0 var(--edge) 0 #17133a, 2px 0 #17133a, -2px 0 #17133a, 0 -2px #17133a;
   pointer-events: none;
   opacity: 0;
 }
@@ -404,6 +406,43 @@ form { position: relative; }
   text-shadow: 0 2px 0 #000, 2px 0 0 #000, -2px 0 0 #000, 0 -2px 0 #000;
 }
 
+/* Climbathon: names under the ledges, and what everyone said in bubbles above their heads. */
+#tags .lane, #tags .bubble { max-width: calc((100vw - 1rem) / var(--lanes, 5)); }
+#tags .lane { font-size: 1.125rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 2px; }
+#tags .lane.up { text-decoration: underline; text-decoration-thickness: 3px; text-underline-offset: 2px; }
+#tags .lane.out { opacity: 0.5; text-decoration: line-through; }
+#tags .bubble {
+  max-width: min(13rem, 30vw);
+  padding: 0.1rem 0.5rem 0.2rem;
+  text-align: center;
+  overflow-wrap: anywhere;
+  text-shadow: none;
+  color: var(--paper);
+  background: #100e2be6;
+  box-shadow: inset 0 0 0 2px #35277a;
+}
+#tags .bubble:empty { display: none; }
+/* On a phone, finished answers stay in their own lane, so they never cover the player next door. */
+@media (max-width: 600px) {
+  #tags .bubble:not(.now) { font-size: 1rem; line-height: 1; padding: 0.1rem 0.2rem 0.2rem; max-width: calc((100vw - 1rem) / var(--lanes, 5)); }
+}
+#tags .bubble.now { z-index: 1; color: #04122a; background: var(--paper); box-shadow: inset 0 0 0 2px var(--sap); }
+#tags .bubble.right { color: #7dff9a; }
+#tags .bubble.wrong { color: var(--scarf); box-shadow: inset 0 0 0 2px #7d1636; }
+#box .turn { font-size: 1.625rem; line-height: 1; }
+.waiting button { --face: #17133a; --light: #35277a; --dark: #0e0a30; color: var(--mist); }
+/* The players need the room, so the box stays small. With a keyboard open or the phone sideways
+   (`compact`, see main.js) it only keeps the prompt, the clock, the answer and how many new letters that has. Whose turn it is
+   and how many lives are left can be seen on the cliff, and screen readers still get the note. */
+.potato #box { --pad: 0.9rem; }
+.potato #box > * + * { margin-top: 0.5rem; }
+.compact .potato #box { --pad: 0.5rem; }
+.compact .potato #box > * + * { margin-top: 0.3rem; }
+.compact .potato #box h2 { font-size: 1.375rem; }
+.compact .potato #box .quiet { font-size: 1.125rem; line-height: 1; }
+.compact .potato #box .leaves, .compact .potato #height, .compact .potato #progress { display: none; }
+.compact .potato #box .turn { position: absolute; clip-path: inset(50%); }
+
 /* Leaderboards */
 .board { list-style: none; padding: 0; }
 .board li {
@@ -461,6 +500,10 @@ form { position: relative; }
   #hud { display: grid; grid-template-columns: 1fr auto; gap: 0; padding: 1rem 0.75rem; }
   #height { font-size: 2.25rem; }
   #progress { grid-row: 2; }
+  #goal { grid-row: 3; }
+  /* Between the height and the climber, who should be seen landing. The zone's name makes way for it. */
+  #cheer, #cheer.near { top: 6.25rem; }
+  #zone.show { animation-duration: 1.15s; }
   #sound { right: 0.5rem; }
   #quit { right: 7.5rem; }
   .menu { gap: 0.6rem; }

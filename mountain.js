@@ -2,7 +2,7 @@
 // as the tree in art.js, which says what each part is for.
 // `up` is the height in art pixels, and `put(x, up, color)` sets one pixel of the slice.
 
-import { clamp, mix, hash, noise, glow, pixelBuffer, shade, clump, rect } from './pixels.js';
+import { clamp, mix, hash, noise, glow, pixelBuffer, shade, clump, rect, strip } from './pixels.js';
 
 const ROCK = ['#15132b', '#232042', '#37325c', '#524a73', '#736689', '#9a86a0', '#c9aeb4'];
 const SNOW = ['#7d86bd', '#a9b4e0', '#d3dcf7', '#f4f8ff'];
@@ -18,8 +18,10 @@ const SUMMIT = 2262; // where the rock ends on a normal climb
 const SHELF = 46;    // the rock lies in layers this thick
 const snowiness = (up) => clamp((up - 1150) / 800, 0, 1);
 
-// Half the width of the cliff. It narrows to a peak, except in endless climbs.
+// Half the width of the cliff. It narrows to a peak, except in endless climbs. For Climbathon
+// `endless` is 'wide': the same cliff, but with room for five players next to each other.
 function half(up, W, endless) {
+  if (endless === 'wide') return Math.min(W * 0.5, 250);
   const taper = endless ? 1 : clamp((SUMMIT + 30 - up) / 650, 0.12, 1);
   return Math.min(W * 0.34, 128) * taper + 34 * Math.exp(-Math.max(0, up) / 50);
 }
@@ -240,6 +242,7 @@ function paintChunk(index, size, W, endless) {
     const up = 40 + i * 74 + hash(i, 200) * 30, side = i % 2 ? 1 : -1;
     if (roomy(up) && snowiness(up) < 0.7) tree(put, Math.round(W / 2 + side * (half(up, W, endless) - 12)), Math.round(up), side, i);
   }
+  if (endless === 'wide') return finish(); // no buildings, so the players stand out
   for (let i = Math.max(0, Math.floor((bottom - 260) / GAP)); 120 + i * GAP < top + 60; i++) {
     const up = Math.round(120 + i * GAP + hash(i, 210) * 24), wide = half(up, W, endless);
     if (!roomy(up)) break;
@@ -280,9 +283,20 @@ function paintPerch(side, color, stand, up, standRow) {
       rect(put, x - 1, -19, 3, 4, LAMP);
     }
   }
-  for (let x = stand - 12; x <= stand + 12; x++) {
-    put(x, 0, x % 6 === 1 ? '#ffffff' : color);
-    if (hash(x, 9) < 0.6) put(x, -1, color);
+  strip(put, stand, color);
+  return finish();
+}
+
+// A ledge for Climbathon, which hangs on the cliff by itself. The feet rest on its top row.
+export function paintLedge(width, color, up) {
+  const { set, finish } = pixelBuffer(width, 16);
+  for (let x = 0; x < width; x++) {
+    const out = Math.abs(x - (width - 1) / 2) / (width / 2);
+    const thick = 13 * (1 - out ** 3) + noise(x / 4, up) * 3;
+    for (let y = 0; y < thick; y++) set(x, y, shade(ROCK, 4.6 - (y / thick) * 4 - (x / width) * 0.8 + noise(x / 4, y / 3 + up), x, y));
+    if (hash(x, up) < 0.5) set(x, 2, MOSS[2 + (hash(x, 12) < 0.5)]);
+    set(x, 0, x % 6 === 1 ? '#ffffff' : color);
+    if (hash(x, 9) < 0.7) set(x, 1, color);
   }
   return finish();
 }
@@ -382,7 +396,7 @@ function drawLife(ctx, { W, H, camera, screenY }, time) {
 }
 
 export const MOUNTAIN = {
-  id: 'mountain', name: 'Monk Mountain', climbs: 10,
+  id: 'mountain', name: 'Monk Mountain', climbs: 3,
   zones: ['the monastery gate', 'the training grounds', 'the cliff temples', 'the cloud line', 'the eagle heights', 'the snowy peak', 'the summit shrine'],
   sky: ['#e8895f', '#c9636c', '#93507f', '#5f4585', '#3a3d78', '#222d60', '#131a42'],
   cloud: ['#5b3f78', '#875280', '#b9708a', '#e09a98', '#f6c5ae', '#ffead2'],

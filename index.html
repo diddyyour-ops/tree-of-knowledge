@@ -24,6 +24,7 @@
   <header id="hud" hidden>
     <p id="height"></p>
     <p id="progress"></p>
+    <p id="goal"></p>
     <button id="quit" class="small" type="button">Quit</button>
   </header>
   <button id="sound" class="small" type="button"></button>
@@ -41,7 +42,8 @@
 
   <script>
     // If the game can't even start, say so instead of "Loading…" forever.
-    addEventListener('error', () => {
+    addEventListener('error', (event) => {
+      if (event.target.tagName === 'LINK') return; // a blocked font: the game runs without it
       const box = document.getElementById('box');
       if (box.textContent === 'Loading…') {
         box.textContent = 'The game couldn’t start. Refresh the page, or update your browser: iPhones need iOS 15.4 or newer.';
